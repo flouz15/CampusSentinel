@@ -788,15 +788,18 @@
         </div>
       </div>
     </div>
-<script src="js/load-config.js"></script>
+    <script src="js/load-config.js"></script>
     <script>
       (function () {
         function loadScript(src, onload) {
           var s = document.createElement('script');
           s.src = src;
-          s.onload = onload;
+          s.onload = function () {
+            if (typeof onload === 'function') onload(null);
+          };
           s.onerror = function () {
             console.error('[script]', src);
+            if (typeof onload === 'function') onload(new Error(src));
           };
           document.body.appendChild(s);
         }
@@ -808,8 +811,17 @@
           var key = encodeURIComponent(cfg.amapKey || '');
           loadScript(
             'https://webapi.amap.com/maps?v=2.0&key=' + key + '&plugin=AMap.Scale,AMap.ToolBar,AMap.ControlBar',
-            function () {
-              loadScript('js/dashboard-app.js', function () {
+            function (error) {
+              var map = document.getElementById('leaflet-map');
+              if (error || typeof AMap === 'undefined') {
+                if (map) {
+                  map.dataset.mapSdkFailed = '1';
+                  map.innerHTML = '<div style="padding:18px;color:#ff8f8f">高德地图脚本加载失败，请检查网络或 Key 域名白名单。</div>';
+                }
+              } else {
+                if (map) delete map.dataset.mapSdkFailed;
+              }
+              loadScript('js/dashboard-app.js?v=map-resize-20261102', function () {
                 loadScript('https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js', function () {
                   loadScript('js/ros-patrol.js');
                   loadScript('js/ros-road-defect.js');

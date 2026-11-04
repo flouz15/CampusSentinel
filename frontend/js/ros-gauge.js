@@ -12,6 +12,9 @@
   let linearX = 0;
   let angularZ = 0;
   let lastControllerStatus = '';
+  let sessionOpen = false;
+  let sessionRecords = [];
+  let taskFinishedHandled = false;
 
   function cfg() { return global.__DASHBOARD_CONFIG__ || {}; }
   function topics() { return cfg().rosTopics || {}; }
@@ -110,20 +113,43 @@
   }
 
   function statusOf(record) {
+    const raw = String(record.status || '').trim().toLowerCase();
+    if (raw === 'error' || raw === 'warning' || raw === 'normal') return raw;
     if (record.meter_reader_error) return 'error';
     const reading = record.meter_reading;
     if ((reading == null || reading === '') && record.meter_reading_value == null) return 'error';
     return 'normal';
   }
 
+  function readingText(record) {
+    if (record.meter_reading != null && record.meter_reading !== '') return String(record.meter_reading);
+    if (record.meter_reading_value != null && record.meter_reading_value !== '') {
+      return String(record.meter_reading_value);
+    }
+    return '';
+  }
+
+  function captureImageSrc(record) {
+    const raw = String(record.capture_image_base64 || '').trim();
+    if (!raw) return '';
+    if (/^data:image\//i.test(raw)) return raw;
+    return 'data:image/jpeg;base64,' + raw;
+  }
+
+  function statusLabel(status) {
+    if (status === 'error') return '识别异常';
+    if (status === 'warning') return '需复核';
+    return '识别正常';
+  }
+
   function showRecord(record) {
     const status = statusOf(record);
     const badge = document.getElementById('gaugeResultStatus');
     if (badge) {
-      badge.textContent = status === 'error' ? '识别异常' : '识别正常';
+      badge.textContent = statusLabel(status);
       badge.className = 'gauge-status-pill is-' + status;
     }
-    text('gaugeReadingValue', record.meter_reading || record.meter_reading_value);
+    text('gaugeReadingValue', readingText(record));
     text('gaugeIndexValue', record.gauge_index);
     text('gaugeImageIndexValue', record.image_index);
     text('gaugeLatencyValue', record.latency_ms ? record.latency_ms + ' ms' : '--');
@@ -131,16 +157,27 @@
     text('gaugeResultTime', record.time);
     const message = document.getElementById('gaugeResultMessage');
     if (message) {
-      message.textContent = record.meter_reader_error
-        ? '识别异常：' + record.meter_reader_error
-        : '机器人已返回仪表 #' + (record.gauge_index || '--') + ' 的读数。';
+      if (record.meter_reader_error) {
+        message.textContent = '识别异常：' + record.meter_reader_error;
+      } else if (status === 'warning') {
+        message.textContent = '仪表 #' + (record.gauge_index || '--') + ' 读数需人工复核。';
+      } else {
+        const reading = readingText(record) || '--';
+        const seq = record.seq != null && record.seq !== '' ? '，seq=' + record.seq : '';
+        message.textContent = '机器人已返回仪表 #' + (record.gauge_index || '--') + ' 的读数 ' + reading + seq + '。';
+      }
     }
     const image = document.getElementById('gaugeResultImage');
     if (image) {
-      image.src = record.capture_image_base64
-        ? 'data:image/jpeg;base64,' + record.capture_image_base64
-        : '';
-      image.classList.toggle('is-empty', !record.capture_image_base64);
+      const src = captureImageSrc(record);
+      if (src) {
+        image.src = src;
+        image.alt = '仪表 #' + (record.gauge_index || '--') + ' 抓拍';
+      } else {
+        image.removeAttribute('src');
+        image.alt = '暂无抓拍图';
+      }
+      image.classList.toggle('is-empty', !src);
     }
   }
 
@@ -154,9 +191,10 @@
     records.forEach(function (record, index) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'gauge-history-item' + (index === 0 ? ' is-active' : '');
-      button.innerHTML = '<strong>' + (record.meter_reading || '--') + '</strong><span>仪表 #' +
-        (record.gauge_index || '--') + ' · ' + (record.time || '') + '</span>';
+      const status = statusOf(record);
+      button.className = 'gauge-history-item is-' + status + (index === 0 ? ' is-active' : '');
+      button.innerHTML = '<strong>' + (readingText(record) || '--') + '</strong><span>仪表 #' +
+        (record.gauge_index || '--') + ' · ' + (record.time || '') + ' · ' + statusLabel(status) + '</span>';
       button.addEventListener('click', function () {
         root.querySelectorAll('.is-active').forEach(function (el) { el.classList.remove('is-active'); });
         button.classList.add('is-active');
@@ -169,13 +207,22 @@
   function onGaugeResult(raw) {
     let record = {};
     try { record = JSON.parse(raw || '{}'); } catch (_) { addBroadcast('收到无法解析的仪表结果', '数据异常'); return; }
-    record.time = nowText();
+    if (!sessionOpen || taskFinishedHandled) return;
+    if (!record.time) record.time = nowText();
     records.unshift(record);
+    sessionRecords.push(record);
     if (records.length > 50) records.pop();
     showRecord(record);
     renderHistory();
-    const reading = record.meter_reading || record.meter_reading_value || '无读数';
-    addBroadcast('仪表 #' + (record.gauge_index || '--') + ' 读数 ' + reading, statusOf(record) === 'error' ? '识别异常' : '已识别');
+    const status = statusOf(record);
+    const reading = readingText(record) || '无读数';
+    const logExtra = record.meter_reader_error
+      ? ('，异常：' + record.meter_reader_error)
+      : (record.capture_image_base64 ? '，已回传抓拍' : '，无抓拍图');
+    addBroadcast(
+      '仪表 #' + (record.gauge_index || '--') + ' 读数 ' + reading + logExtra,
+      statusLabel(status)
+    );
     try {
       global.dispatchEvent(new CustomEvent('gauge-result-update', {
         detail: { record: record, records: records.slice() },
@@ -196,6 +243,51 @@
     sub.__kind = kind;
     sub.subscribe(handler);
     subs.push(sub);
+  }
+
+  function beginGaugeSession() {
+    sessionOpen = true;
+    taskFinishedHandled = false;
+    sessionRecords = [];
+    records.length = 0;
+    renderHistory();
+    try {
+      global.dispatchEvent(new CustomEvent('gauge-result-update', {
+        detail: { records: [], sessionStarted: true },
+      }));
+    } catch (_) {}
+  }
+
+  function finishGaugeSession(message) {
+    if (!sessionOpen || taskFinishedHandled) return;
+    sessionOpen = false;
+    taskFinishedHandled = true;
+    const payload = message == null ? '' : String(message).trim();
+    addBroadcast('全部导航点已完成，本轮仪表巡检结束', '已完成');
+    try {
+      global.dispatchEvent(new CustomEvent('gauge-task-finished', {
+        detail: {
+          message: payload,
+          records: sessionRecords.slice(),
+          findingCount: sessionRecords.length,
+          finishedAt: new Date().toISOString(),
+        },
+      }));
+    } catch (_) {}
+    if (!pageActive && (cfg().rosbridge || {}).connectOnPatrolPageOnly !== false) {
+      disconnect();
+    }
+  }
+
+  function taskFinishedTopicName() {
+    return String(topics().taskFinished || topics().gaugeTaskFinished || '/bt_task_manager/task_finished').trim();
+  }
+
+  function onTaskFinished(msg) {
+    const expected = String(topics().gaugeTaskFinishedMessage || 'gauge_patrol').trim();
+    const payload = msg && msg.data != null ? String(msg.data).trim() : '';
+    if (expected && payload !== expected) return;
+    finishGaugeSession(payload);
   }
   function subscribeBase() {
     if (subs.some(function (s) { return s.__kind === 'base'; })) return;
@@ -229,6 +321,12 @@
     addSub('base', t.gaugeResult || '/gauge_task/result_json', t.gaugeResultMessageType || 'std_msgs/String', function (msg) {
       onGaugeResult(msg.data);
     });
+    addSub(
+      'base',
+      taskFinishedTopicName(),
+      t.taskFinishedMessageType || t.gaugeTaskFinishedMessageType || 'std_msgs/String',
+      onTaskFinished
+    );
   }
 
   function publishTwist() {
@@ -291,6 +389,7 @@
         start.disabled = true;
         if (hint) { hint.hidden = false; hint.className = 'patrol-start-task-hint'; hint.textContent = '正在通过服务端 SSH 连接机器人…'; }
         addBroadcast('正在启动仪表巡检任务', '启动中');
+        beginGaugeSession();
         fetch(apiBase() + '/patrol/start-task', {
           method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, apiHeaders()), body: '{}'
         }).then(function (r) { return r.json(); }).then(function (j) {
@@ -340,7 +439,10 @@
     ros.on('close', function () {
       setConnection('连接已断开，准备重连');
       clearSubs(); cmdVelPub = null;
-      if (!reconnectTimer) reconnectTimer = setTimeout(function () { reconnectTimer = null; if (pageActive) connect(); }, Number(rb.reconnectDelayMs || 4000));
+      if (!reconnectTimer) reconnectTimer = setTimeout(function () {
+        reconnectTimer = null;
+        if (pageActive || sessionOpen) connect();
+      }, Number(rb.reconnectDelayMs || 4000));
     });
   }
 
@@ -361,7 +463,7 @@
     onGaugePageHidden: function () {
       pageActive = false; setCamera(false); setManual(false);
       const rb = cfg().rosbridge || {};
-      if (rb.connectOnPatrolPageOnly !== false) disconnect();
+      if (rb.connectOnPatrolPageOnly !== false && !sessionOpen) disconnect();
     }
   };
 })(window);

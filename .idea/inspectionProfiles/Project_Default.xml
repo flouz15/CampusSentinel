@@ -1,0 +1,21 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="Project Default" />
+    <inspection_tool class="PyPackageRequirementsInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ignoredPackages">
+        <list>
+          <option value="geopy" />
+          <option value="netifaces" />
+          <option value="psutil" />
+          <option value="pyecharts" />
+          <option value="PyQt5" />
+          <option value="PyQt5_sip" />
+          <option value="pywin32" />
+          <option value="QtAwesome" />
+          <option value="Requests" />
+          <option value="PyQtWebEngine" />
+        </list>
+      </option>
+    </inspection_tool>
+  </profile>
+</component>

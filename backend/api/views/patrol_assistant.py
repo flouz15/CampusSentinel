@@ -27,6 +27,10 @@ from .common import _get_request_data, _parse_int, require_auth_view
 def patrol_task_status(request):
     ensure_sample_reports()
     task = get_task_state()
+    task["gaugeRecords"] = [
+        {key: value for key, value in record.items() if key != "capture_image_base64"}
+        for record in task.get("gaugeRecords") or []
+    ]
     return JsonResponse(
         {
             "success": True,
@@ -78,9 +82,14 @@ def patrol_task_sync(request):
         finding_count=_parse_int(payload.get("findingCount")),
         latest_finding=payload.get("latestFinding"),
         finding=payload.get("finding") if isinstance(payload.get("finding"), dict) else None,
+        gauge_records=payload.get("gaugeRecords") if isinstance(payload.get("gaugeRecords"), list) else None,
         message=payload.get("message"),
         run_id=payload.get("runId"),
     )
+    task["gaugeRecords"] = [
+        {key: value for key, value in record.items() if key != "capture_image_base64"}
+        for record in task.get("gaugeRecords") or []
+    ]
     return JsonResponse({"success": True, "task": task})
 
 
@@ -105,7 +114,8 @@ def patrol_report_generate(request):
     payload = _get_request_data(request)
     allow_running = bool(payload.get("allowRunning"))
     source = str(payload.get("source") or "assistant").strip() or "assistant"
-    result = generate_task_report(source=source, allow_running=allow_running)
+    scene_key = str(payload.get("scene") or request.GET.get("scene") or "").strip()
+    result = generate_task_report(source=source, allow_running=allow_running, scene_key=scene_key)
     return JsonResponse(result, status=200 if result.get("success") else 400)
 
 

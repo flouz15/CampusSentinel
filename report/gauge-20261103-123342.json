@@ -1,0 +1,257 @@
+{
+  "scene": "gauge",
+  "sceneTitle": "仪表巡检",
+  "title": "仪表巡检任务报告",
+  "summary": "本轮巡检共涉及3台仪表，状态均为“已识别”。读数分别为：仪表1 0.133 MPa、仪表2 0.231 MPa、仪表3 0.192 MPa。因未提供判定阈值或正常范围，无法据此判断是否存在异常，建议人工复核确认。",
+  "status": "success",
+  "runId": "",
+  "generatedAt": "2026-11-03 12:33:42",
+  "source": "dashboard",
+  "metrics": [
+    {
+      "label": "任务场景",
+      "value": "仪表巡检"
+    },
+    {
+      "label": "发现数量",
+      "value": "3"
+    },
+    {
+      "label": "执行时段",
+      "value": "2026-11-03 12:32:26 至 2026-11-03 12:33:40"
+    },
+    {
+      "label": "当前状态",
+      "value": "已完成"
+    }
+  ],
+  "timeline": [
+    {
+      "title": "任务启动",
+      "text": "启动于 2026-11-03 12:32:26"
+    },
+    {
+      "title": "现场执行",
+      "text": "成功完成"
+    },
+    {
+      "title": "结果回传",
+      "text": "累计回传 3 条，最近：仪表 #0 · 读数 0.192 Mpa"
+    },
+    {
+      "title": "任务完成",
+      "text": "完成于 2026-11-03 12:33:40"
+    }
+  ],
+  "findings": [
+    {
+      "title": "仪表1",
+      "text": "读数：0.133 Mpa；状态：已识别",
+      "imageUrl": "/report/gauge-images/task-1.jpg"
+    },
+    {
+      "title": "仪表2",
+      "text": "读数：0.231 Mpa；状态：已识别",
+      "imageUrl": "/report/gauge-images/task-2.jpg"
+    },
+    {
+      "title": "仪表3",
+      "text": "读数：0.192 Mpa；状态：已识别",
+      "imageUrl": "/report/gauge-images/task-3.jpg"
+    }
+  ],
+  "gaugeRecords": [
+    {
+      "seq": 1,
+      "task_state": "capture_done",
+      "latency_ms": 249,
+      "detections": [
+        {
+          "cls": "instrument",
+          "conf": 0.94189453125,
+          "bbox_xyxy": [
+            1140,
+            572.9500122070312,
+            1403.999982561384,
+            855.3999633789062
+          ],
+          "center_xy": [
+            1271.999991280692,
+            714.1749877929688
+          ]
+        }
+      ],
+      "has_detection": true,
+      "has_violation": true,
+      "capture_image_path": "/home/rpp/gauge_captures/gauge_000001_1793680197.115.jpg",
+      "gauge_index": 0,
+      "image_index": 1,
+      "batch_total": 1,
+      "queue_remaining_after": 0,
+      "target_snapshot": {
+        "center_xy": [
+          1271.999991280692,
+          705.5999755859375
+        ],
+        "bbox_xyxy": [
+          1140,
+          565.5999755859375,
+          1403.999982561384,
+          845.5999755859375
+        ],
+        "conf": 0.7646484375,
+        "cls": "instrument",
+        "is_zoomed": true,
+        "skip_align_zoom": false,
+        "bbox_h_ratio": 0.0685416751437717,
+        "capture_done": true
+      },
+      "meter_reader": {
+        "image_index": 1,
+        "script": "meterReader-R0.6-O0.8",
+        "label": "第1张表 0.6MPa量程",
+        "reading": "0.133 Mpa",
+        "reading_value": 0.133,
+        "error": null,
+        "image_path": "/home/rpp/gauge_captures/gauge_000001_1793680197.115.jpg",
+        "crop_path": null,
+        "returncode": 0
+      },
+      "meter_reading": "0.133 Mpa",
+      "meter_reading_value": 0.133,
+      "meter_reader_error": null,
+      "time": "12:29:58",
+      "imageUrl": "/report/gauge-images/task-1.jpg",
+      "reportIndex": 1
+    },
+    {
+      "seq": 1,
+      "task_state": "capture_done",
+      "latency_ms": 284,
+      "detections": [
+        {
+          "cls": "instrument",
+          "conf": 0.96484375,
+          "bbox_xyxy": [
+            937.9999651227679,
+            376.6000061035156,
+            1630,
+            1072.4000244140625
+          ],
+          "center_xy": [
+            1283.999982561384,
+            724.5000152587891
+          ]
+        }
+      ],
+      "has_detection": true,
+      "has_violation": true,
+      "capture_image_path": "/home/rpp/gauge_captures/gauge_000001_1793680282.668.jpg",
+      "gauge_index": 0,
+      "image_index": 1,
+      "batch_total": 1,
+      "queue_remaining_after": 0,
+      "target_snapshot": {
+        "center_xy": [
+          1285,
+          713.2999725341797
+        ],
+        "bbox_xyxy": [
+          937.9999651227679,
+          365.3999938964844,
+          1632.000034877232,
+          1061.199951171875
+        ],
+        "conf": 0.9111328125,
+        "cls": "instrument",
+        "is_zoomed": true,
+        "skip_align_zoom": false,
+        "bbox_h_ratio": 0.13173611958821616,
+        "capture_done": true
+      },
+      "meter_reader": {
+        "image_index": 1,
+        "script": "meterReader-R0.6-O0.8",
+        "label": "第1张表 0.6MPa量程",
+        "reading": "0.231 Mpa",
+        "reading_value": 0.231,
+        "error": null,
+        "image_path": "/home/rpp/gauge_captures/gauge_000001_1793680282.668.jpg",
+        "crop_path": null,
+        "returncode": 0
+      },
+      "meter_reading": "0.231 Mpa",
+      "meter_reading_value": 0.231,
+      "meter_reader_error": null,
+      "time": "12:31:24",
+      "imageUrl": "/report/gauge-images/task-2.jpg",
+      "reportIndex": 2
+    },
+    {
+      "seq": 1,
+      "task_state": "capture_done",
+      "latency_ms": 261,
+      "detections": [
+        {
+          "cls": "instrument",
+          "conf": 0.94189453125,
+          "bbox_xyxy": [
+            1138.999982561384,
+            569.7999877929688,
+            1415,
+            859.5999755859375
+          ],
+          "center_xy": [
+            1276.999991280692,
+            714.6999816894531
+          ]
+        }
+      ],
+      "has_detection": true,
+      "has_violation": true,
+      "capture_image_path": "/home/rpp/gauge_captures/gauge_000001_1793680345.676.jpg",
+      "gauge_index": 0,
+      "image_index": 1,
+      "batch_total": 1,
+      "queue_remaining_after": 0,
+      "target_snapshot": {
+        "center_xy": [
+          1275.999973842076,
+          709.1000061035156
+        ],
+        "bbox_xyxy": [
+          1137.999965122768,
+          564.2000122070312,
+          1413.999982561384,
+          854
+        ],
+        "conf": 0.71240234375,
+        "cls": "instrument",
+        "is_zoomed": true,
+        "skip_align_zoom": false,
+        "bbox_h_ratio": 0.065625,
+        "capture_done": true
+      },
+      "meter_reader": {
+        "image_index": 1,
+        "script": "meterReader-R0.6-O0.8",
+        "label": "第1张表 0.6MPa量程",
+        "reading": "0.192 Mpa",
+        "reading_value": 0.192,
+        "error": null,
+        "image_path": "/home/rpp/gauge_captures/gauge_000001_1793680345.676.jpg",
+        "crop_path": null,
+        "returncode": 0
+      },
+      "meter_reading": "0.192 Mpa",
+      "meter_reading_value": 0.192,
+      "meter_reader_error": null,
+      "time": "12:32:26",
+      "imageUrl": "/report/gauge-images/task-3.jpg",
+      "reportIndex": 3
+    }
+  ],
+  "filename": "gauge-20261103-123342.html",
+  "jsonFilename": "gauge-20261103-123342.json",
+  "url": "/report/gauge-20261103-123342.html"
+}

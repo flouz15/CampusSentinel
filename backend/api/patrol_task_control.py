@@ -46,6 +46,7 @@ _TASK_STATE: dict[str, Any] = {
     "latestFinding": "",
     "timelineNote": "当前无活跃任务",
     "findings": [],
+    "gaugeRecords": [],
     "message": "",
     "updatedAt": "",
 }
@@ -86,6 +87,7 @@ def get_task_state() -> dict[str, Any]:
     with _LOCK:
         state = dict(_TASK_STATE)
         state["findings"] = [dict(item) for item in _TASK_STATE.get("findings") or []]
+        state["gaugeRecords"] = [dict(item) for item in _TASK_STATE.get("gaugeRecords") or []]
         scene = TASK_SCENES.get(state.get("scene") or "")
         state["sceneTitle"] = scene["title"] if scene else ""
         state["page"] = scene["page"] if scene else ""
@@ -112,6 +114,7 @@ def update_task_status(
     finding_count: int | None = None,
     latest_finding: str | None = None,
     finding: dict[str, Any] | None = None,
+    gauge_records: list[dict[str, Any]] | None = None,
     message: str | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
@@ -135,6 +138,8 @@ def update_task_status(
         payload["findingCount"] = max(0, int(finding_count))
     if latest_finding is not None:
         payload["latestFinding"] = str(latest_finding)
+    if gauge_records is not None:
+        payload["gaugeRecords"] = [dict(item) for item in gauge_records if isinstance(item, dict)]
     if message is not None:
         payload["message"] = str(message)
     if run_id is not None:
@@ -216,6 +221,7 @@ def start_task(scene_key: str, *, dry_run: bool = False) -> dict[str, Any]:
     )
     with _LOCK:
         _TASK_STATE["findings"] = []
+        _TASK_STATE["gaugeRecords"] = []
         _TASK_STATE["timelineNote"] = f"{scene['title']}执行中"
         task = get_task_state()
 

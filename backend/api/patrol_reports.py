@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import base64
+import binascii
+import html
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +15,77 @@ from django.conf import settings as django_settings
 from django.utils import timezone
 
 from .patrol_task_control import TASK_SCENES, get_task_state, resolve_task_scene
+
+
+def _gauge_summary(records: list[dict[str, Any]]) -> str:
+    lines = []
+    for index, item in enumerate(records, 1):
+        reading = item.get("meter_reading", item.get("meter_reading_value", item.get("reading", item.get("value", "未回传"))))
+        state = item.get("state") or item.get("status") or ("识别异常" if item.get("meter_reader_error") else "已识别")
+        lines.append(f"仪表{index}: 读数={reading}; 状态={state}")
+    if not lines:
+        return "本轮没有收到仪表读数，无法对设备状态作出判断。"
+    try:
+        from .views.common import DEEPSEEK_API_KEY, DEEPSEEK_COMPAT_BASE_URL, DEEPSEEK_MODEL, DEEPSEEK_TIMEOUT_SECONDS
+        import requests
+
+        if not DEEPSEEK_API_KEY:
+            return "；".join(lines) + "。DeepSeek 未配置，以上为原始巡检结果摘要。"
+        response = requests.post(
+            f"{DEEPSEEK_COMPAT_BASE_URL}/chat/completions",
+            headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"},
+            json={
+                "model": DEEPSEEK_MODEL,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": "你是仪表巡检报告撰写助手。只根据提供的真实读数和状态，用简体中文写一段简洁总结；不要编造阈值、单位、设备信息或结论。若数据不足，明确指出需要人工复核。"},
+                    {"role": "user", "content": "请总结本轮仪表巡检结果：\n" + "\n".join(lines)},
+                ],
+            },
+            timeout=DEEPSEEK_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        choices = response.json().get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else ""
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    except Exception:
+        pass
+    return "；".join(lines) + "。DeepSeek 总结暂不可用，请结合逐项读数和抓拍图人工复核。"
+
+
+def _save_gauge_images(records: list[dict[str, Any]], run_id: str) -> list[dict[str, Any]]:
+    image_root = ensure_report_root() / "gauge-images"
+    saved = []
+    for index, item in enumerate(records, 1):
+        record = dict(item)
+        raw = str(record.get("capture_image_base64") or "").strip()
+        if raw:
+            mime = "image/jpeg"
+            match = re.match(r"^data:(image/(?:jpeg|png|webp));base64,", raw, re.I)
+            if match:
+                mime = match.group(1).lower()
+                raw = raw[match.end():]
+            if len(raw) > 16 * 1024 * 1024:
+                record.pop("capture_image_base64", None)
+                record["reportIndex"] = index
+                saved.append(record)
+                continue
+            try:
+                image_bytes = base64.b64decode(raw, validate=True)
+                if image_bytes and len(image_bytes) <= 12 * 1024 * 1024:
+                    suffix = {"image/png": "png", "image/webp": "webp"}.get(mime, "jpg")
+                    image_root.mkdir(parents=True, exist_ok=True)
+                    safe_run = re.sub(r"[^0-9A-Za-z_-]", "-", run_id or "task")[:48]
+                    image_name = f"{safe_run}-{index}.{suffix}"
+                    (image_root / image_name).write_bytes(image_bytes)
+                    record["imageUrl"] = f"/report/gauge-images/{image_name}"
+            except (binascii.Error, ValueError):
+                pass
+        record.pop("capture_image_base64", None)
+        record["reportIndex"] = index
+        saved.append(record)
+    return saved
 
 
 def report_root() -> Path:
@@ -134,10 +208,16 @@ def render_report_html(payload: dict[str, Any]) -> str:
         f"<li><strong>{item.get('title', '')}</strong><span>{item.get('text', '')}</span></li>"
         for item in timeline
     )
-    findings_html = "".join(
-        f"<li><strong>{item.get('title', '')}</strong><span>{item.get('text', '')}</span></li>"
-        for item in findings
-    )
+    finding_items = []
+    for item in findings:
+        image = ""
+        if item.get("imageUrl"):
+            image = f'<img class="finding-image" src="{html.escape(str(item["imageUrl"]), quote=True)}" alt="巡检抓拍图" loading="lazy">'
+        finding_items.append(
+            f'<li><strong>{html.escape(str(item.get("title", "")))}</strong>'
+            f'<span>{html.escape(str(item.get("text", "")))}</span>{image}</li>'
+        )
+    findings_html = "".join(finding_items)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -230,6 +310,7 @@ def render_report_html(payload: dict[str, Any]) -> str:
       font-size: 12px;
       color: var(--muted);
     }}
+    .finding-image {{ display: block; width: min(100%, 520px); max-height: 360px; object-fit: contain; object-position: left center; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: #03080d; }}
   </style>
 </head>
 <body>
@@ -292,7 +373,20 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         "running": "执行中",
         "idle": "待命",
     }.get(status, status)
-    findings = state.get("findings") or []
+    gauge_records = _save_gauge_images(state.get("gaugeRecords") or [], str(state.get("runId") or "task")) if scene["key"] == "gauge" else []
+    if scene["key"] == "gauge":
+        findings = []
+        for index, record in enumerate(gauge_records, 1):
+            reading = record.get("meter_reading", record.get("meter_reading_value", record.get("reading", record.get("value", "未回传"))))
+            status_value = record.get("state") or record.get("status") or ("识别异常" if record.get("meter_reader_error") else "已识别")
+            text = f"读数：{reading}；状态：{status_value}"
+            if record.get("meter_reader_error"):
+                text += f"；异常：{record['meter_reader_error']}"
+            findings.append({"title": f"仪表{index}", "text": text, "imageUrl": record.get("imageUrl", "")})
+        if not findings:
+            findings = [{"title": "本轮结果", "text": "未收到仪表识别结果。"}]
+    else:
+        findings = state.get("findings") or []
     duration = " -- "
     if state.get("startedAt") and state.get("finishedAt"):
         duration = f"{state['startedAt']} 至 {state['finishedAt']}"
@@ -303,7 +397,7 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         "scene": scene["key"],
         "sceneTitle": scene["title"],
         "title": f"{scene['title']}任务报告",
-        "summary": (
+        "summary": _gauge_summary(gauge_records) if scene["key"] == "gauge" else (
             f"{scene['title']}已结束。本轮状态为「{status_text}」，"
             f"共回传 {int(state.get('findingCount') or 0)} 条关键发现。"
             + (f"最近一条：{state.get('latestFinding')}。" if state.get("latestFinding") else "")
@@ -338,16 +432,23 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
             {
                 "title": item.get("title") or "关键发现",
                 "text": item.get("text") or "",
+                **({"imageUrl": item["imageUrl"]} if item.get("imageUrl") else {}),
             }
-            for item in findings[:12]
+            for item in findings
         ]
         or [{"title": "暂无关键发现", "text": "本轮任务未回传检测结果。"}],
     }
+    payload["gaugeRecords"] = gauge_records
     return payload
 
 
-def generate_task_report(*, source: str = "assistant", allow_running: bool = False) -> dict[str, Any]:
+def generate_task_report(*, source: str = "assistant", allow_running: bool = False, scene_key: str = "") -> dict[str, Any]:
     state = get_task_state()
+    requested_scene = resolve_task_scene(scene_key) if scene_key else None
+    if scene_key and not requested_scene:
+        return {"success": False, "error": "UNKNOWN_SCENE", "message": "未知的巡检报告场景。", "task": state}
+    if requested_scene and state.get("scene") != requested_scene["key"]:
+        return {"success": False, "error": "SCENE_MISMATCH", "message": "报告场景与当前任务不一致，请刷新任务状态后重试。", "task": state}
     if not state.get("scene"):
         return {
             "success": False,

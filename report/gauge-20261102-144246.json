@@ -1,0 +1,55 @@
+{
+  "scene": "gauge",
+  "sceneTitle": "仪表巡检",
+  "title": "仪表巡检任务报告",
+  "summary": "仪表巡检已结束。本轮状态为「已完成」，共回传 0 条关键发现。",
+  "status": "success",
+  "runId": "1",
+  "generatedAt": "2026-11-02 14:42:46",
+  "source": "dashboard",
+  "metrics": [
+    {
+      "label": "任务场景",
+      "value": "仪表巡检"
+    },
+    {
+      "label": "发现数量",
+      "value": "0"
+    },
+    {
+      "label": "执行时段",
+      "value": " -- "
+    },
+    {
+      "label": "当前状态",
+      "value": "已完成"
+    }
+  ],
+  "timeline": [
+    {
+      "title": "任务启动",
+      "text": "已启动"
+    },
+    {
+      "title": "现场执行",
+      "text": "成功完成"
+    },
+    {
+      "title": "结果回传",
+      "text": "本轮无新增发现"
+    },
+    {
+      "title": "任务完成",
+      "text": "完成于 2026-11-02 14:42:46"
+    }
+  ],
+  "findings": [
+    {
+      "title": "暂无关键发现",
+      "text": "本轮任务未回传检测结果。"
+    }
+  ],
+  "filename": "gauge-20261102-144246.html",
+  "jsonFilename": "gauge-20261102-144246.json",
+  "url": "/report/gauge-20261102-144246.html"
+}

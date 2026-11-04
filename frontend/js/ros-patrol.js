@@ -10,6 +10,7 @@
   let currentTwist = { linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 } };
   let reconnectTimer = null;
   let patrolPageActive = false;
+  let patrolTaskPreserved = false;
   /** 为 true 时仅订阅违停检测可视化话题，否则订阅原始 cameraImage */
   let detectionVisActive = false;
   let keyboardManualOn = false;
@@ -431,6 +432,9 @@
   let prevControllerForTaskSerial = '';
   let taskRunSerial = 0;
   let violationCountSession = 0;
+  let violationSessionOpen = false;
+  let violationTaskFinishedHandled = false;
+  let violationSessionFindings = [];
   let violationArmed = false;
   let lastViolationArmTime = 0;
 
@@ -458,9 +462,18 @@
     return String(topics().violationDetection || '').trim();
   }
 
+  function taskFinishedTopicName() {
+    return String(topics().taskFinished || topics().gaugeTaskFinished || '/bt_task_manager/task_finished').trim();
+  }
+
+  function evParkingTaskFinishedMessage() {
+    return String(topics().evParkingTaskFinishedMessage || 'ebike_voilation_patrol').trim();
+  }
+
   function needsRosDashboardTopics() {
     return (
       !!controllerStatusTopicName() ||
+      !!taskFinishedTopicName() ||
       (!!violationHasTopicName() && !!violationDetectionTopicName())
     );
   }
@@ -500,6 +513,11 @@
     prevControllerForTaskSerial = u;
   }
 
+  function patrolTaskProgressLabel() {
+    if (violationTaskFinishedHandled) return '??';
+    return taskProgressLabelFromStatus(controllerStatusRawLatest);
+  }
+
   function setPatrolRosTaskFields() {
     const u = String(controllerStatusRawLatest || '').trim().toUpperCase();
     const idEl = document.getElementById('patrolTaskMissionId');
@@ -507,14 +525,14 @@
     const pEl = document.getElementById('patrolTaskProgress');
     if (idEl) {
       idEl.textContent =
-        u === 'RUNNING' || u === 'SUCCESS' || u === 'FAILURE'
+        violationSessionOpen || violationTaskFinishedHandled || u === 'RUNNING' || u === 'SUCCESS' || u === 'FAILURE'
           ? String(taskRunSerial || 1)
           : taskRunSerial > 0
             ? String(taskRunSerial)
             : '--';
     }
     if (vEl) vEl.textContent = String(violationCountSession);
-    if (pEl) pEl.textContent = taskProgressLabelFromStatus(u);
+    if (pEl) pEl.textContent = patrolTaskProgressLabel();
   }
 
   function publishRobotDashboardState() {
@@ -530,7 +548,9 @@
             controllerStatusZh: translateBehaviorTreeStatus(u),
             taskRunSerial: taskRunSerial,
             violationCount: violationCountSession,
-            taskProgressLabel: taskProgressLabelFromStatus(u),
+            taskProgressLabel: patrolTaskProgressLabel(),
+            taskFinished: violationTaskFinishedHandled,
+            taskFinishedMessage: violationTaskFinishedHandled ? evParkingTaskFinishedMessage() : '',
           },
         }),
       );
@@ -539,7 +559,47 @@
 
   function onControllerSampleTimer() {
     tickControllerTaskSerial();
+    const u = String(controllerStatusRawLatest || '').trim().toUpperCase();
+    if (u === 'RUNNING' && !violationTaskFinishedHandled) {
+      beginViolationSession();
+    }
     publishRobotDashboardState();
+  }
+
+  function beginViolationSession() {
+    if (violationSessionOpen && !violationTaskFinishedHandled) return;
+    violationSessionOpen = true;
+    violationTaskFinishedHandled = false;
+    violationCountSession = 0;
+    violationSessionFindings = [];
+  }
+
+  function finishViolationSession(message) {
+    if (!violationSessionOpen || violationTaskFinishedHandled) return;
+    violationSessionOpen = false;
+    violationTaskFinishedHandled = true;
+    const payload = message == null ? '' : String(message).trim();
+    try {
+      global.dispatchEvent(
+        new CustomEvent('ev-parking-task-finished', {
+          detail: {
+            message: payload,
+            records: violationSessionFindings.slice(),
+            findingCount: violationCountSession,
+            taskRunSerial: taskRunSerial,
+            finishedAt: new Date().toISOString(),
+          },
+        }),
+      );
+    } catch (_) {}
+    publishRobotDashboardState();
+  }
+
+  function onEvParkingTaskFinished(msg) {
+    const expected = evParkingTaskFinishedMessage();
+    const payload = msg && msg.data != null ? String(msg.data).trim() : '';
+    if (expected && payload !== expected) return;
+    finishViolationSession(payload);
   }
 
   function subscribeRobotDashboardTopics() {
@@ -600,6 +660,7 @@
         } catch (_) {
           return;
         }
+        if (!violationSessionOpen || violationTaskFinishedHandled) return;
         violationCountSession += 1;
         const fix = latestNavFix;
         try {
@@ -615,10 +676,30 @@
               },
             }),
           );
+          violationSessionFindings.push({
+            seq: parsed.seq,
+            latency_ms: parsed.latency_ms,
+            plate_ocr_events: parsed.plate_ocr_events,
+            robotLatWgs: fix && Number.isFinite(fix.lat) ? fix.lat : null,
+            robotLngWgs: fix && Number.isFinite(fix.lng) ? fix.lng : null,
+            at: new Date().toISOString(),
+          });
         } catch (_) {}
         publishRobotDashboardState();
       });
       subs.push(subS);
+    }
+    const finishedTopic = taskFinishedTopicName();
+    if (finishedTopic) {
+      const subFinished = new global.ROSLIB.Topic({
+        ros: ros,
+        name: finishedTopic,
+        messageType: t.taskFinishedMessageType || t.gaugeTaskFinishedMessageType || 'std_msgs/String',
+        latch: t.taskFinishedLatch !== false && t.gaugeTaskFinishedLatch !== false,
+      });
+      subFinished.__kind = 'dashboard';
+      subFinished.subscribe(onEvParkingTaskFinished);
+      subs.push(subFinished);
     }
     if (!ctopic) {
       publishRobotDashboardState();
@@ -858,7 +939,7 @@
   }
 
   function shouldMaintainRosConnection() {
-    return patrolPageActive || !!navSatTopicName() || needsRosDashboardTopics();
+    return patrolPageActive || patrolTaskPreserved || !!navSatTopicName() || needsRosDashboardTopics();
   }
 
   function removePatrolKindSubs() {
@@ -944,7 +1025,7 @@
   function subscribePatrolTopicsFull() {
     if (!ros) return;
     removePatrolKindSubs();
-    subscribePatrolCamera();
+    if (patrolPageActive) subscribePatrolCamera();
     const t = topics();
     if (t.battery) {
       const sub = new global.ROSLIB.Topic({
@@ -1142,8 +1223,10 @@
     if (isRosOpen()) {
       subscribeNavSatFix();
       subscribeRobotDashboardTopics();
-      if (patrolPageActive) {
+      if (patrolPageActive || patrolTaskPreserved) {
         subscribePatrolTopicsFull();
+      }
+      if (patrolPageActive) {
         setupCmdVel();
       }
       return;
@@ -1157,8 +1240,10 @@
       subscribeNavSatFix();
       subscribeRobotDashboardTopics();
       publishRobotDashboardState();
-      if (patrolPageActive) {
+      if (patrolPageActive || patrolTaskPreserved) {
         subscribePatrolTopicsFull();
+      }
+      if (patrolPageActive) {
         setupCmdVel();
       }
     });
@@ -1414,6 +1499,7 @@
     },
     onPatrolPageShown: function () {
       patrolPageActive = true;
+      patrolTaskPreserved = false;
       setPatrolTaskField('patrolTaskRobotId', patrolRobotId());
       bindManualControls();
       bindPatrolStartTask();
@@ -1430,14 +1516,19 @@
       }
       connectInternal();
     },
-    onPatrolPageHidden: function () {
+    onPatrolPageHidden: function (preserveTask) {
       stopPatrolViewportResizeObserver();
-      stopPatrolTaskStatusPoll();
       patrolPageActive = false;
+      patrolTaskPreserved = !!preserveTask;
       detectionVisActive = false;
       updateDetectionVisToggleUi();
       setPatrolMjpegStreamActive(false);
       setKeyboardManualEnabled(false);
+      if (patrolTaskPreserved) {
+        removePatrolCameraSubs();
+        return;
+      }
+      stopPatrolTaskStatusPoll();
       removePatrolKindSubs();
       stopCmdVelLoop();
       if (cmdVelPub) {
@@ -1461,7 +1552,10 @@
         );
       }
     },
-    disconnect: teardownRos,
+    disconnect: function () {
+      patrolTaskPreserved = false;
+      teardownRos();
+    },
   };
 
   try {

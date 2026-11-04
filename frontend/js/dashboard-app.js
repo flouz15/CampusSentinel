@@ -85,6 +85,39 @@ function isValidRosNavFixDetail(d) {
 const mapIds = ['leaflet-map'];
 const maps = {};
 const mapMarkers = {};
+const mapResizeObservers = {};
+
+function scheduleMapResize(map) {
+  if (!map?.resize) return;
+  const run = () => {
+    try {
+      map.resize();
+    } catch (error) {
+      console.error('[map-resize-error]', error);
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(run));
+    return;
+  }
+  setTimeout(run, 0);
+}
+
+function ensureMapResizeObserver(containerId, map) {
+  const container = document.getElementById(containerId);
+  if (!container || !map?.resize) return;
+  if (mapResizeObservers[containerId]) return;
+  if (typeof ResizeObserver === 'undefined') {
+    scheduleMapResize(map);
+    return;
+  }
+  const observer = new ResizeObserver(() => {
+    scheduleMapResize(map);
+  });
+  observer.observe(container);
+  mapResizeObservers[containerId] = observer;
+  scheduleMapResize(map);
+}
 
 /** 首页 ROS /fix 定位点，不参与 clearSearch 的 mapMarkers 清理 */
 let rosNavSatHomeMarker = null;
@@ -702,13 +735,19 @@ function initNavigation() {
     button.addEventListener('click', () => {
       const target = button.dataset.page;
       if (!target) return;
+      if (target === currentPage) return;
+      const previousPage = currentPage;
       currentPage = target;
       navButtons.forEach((item) => item.classList.remove('is-active'));
       button.classList.add('is-active');
       pages.forEach((page) => {
         page.classList.toggle('is-active', page.dataset.page === target);
       });
-      if (target === 'patrol') {
+      if (target === 'home') {
+        window.rosPatrol?.onPatrolPageHidden?.(previousPage === 'patrol');
+        window.rosRoadDefect?.onRoadDefectPageHidden?.(previousPage === 'road-defect');
+        window.rosGauge?.onGaugePageHidden?.(previousPage === 'gauge');
+      } else if (target === 'patrol') {
         window.rosRoadDefect?.onRoadDefectPageHidden?.();
         window.rosGauge?.onGaugePageHidden?.();
         window.rosPatrol?.onPatrolPageShown?.();
@@ -725,11 +764,8 @@ function initNavigation() {
         window.rosRoadDefect?.onRoadDefectPageHidden?.();
         window.rosGauge?.onGaugePageHidden?.();
       }
-      const targetMapId = target === 'home' ? 'leaflet-map' : null;
-      if (targetMapId && !maps[targetMapId]) initMap(targetMapId);
-      const targetMap = targetMapId ? maps[targetMapId] : null;
-      if (targetMap?.resize) {
-        setTimeout(() => targetMap.resize(), 0);
+      if (target === 'home') {
+        initAllMaps();
       }
     });
   });
@@ -786,12 +822,19 @@ function getMapByPage(pageName = currentPage) {
 function initMap(containerId) {
   const container = document.getElementById(containerId);
   if (!container) return null;
+  if (container.dataset.mapSdkFailed) return null;
+  if (maps[containerId]) {
+    ensureMapResizeObserver(containerId, maps[containerId]);
+    scheduleMapResize(maps[containerId]);
+    return maps[containerId];
+  }
   if (typeof AMap === 'undefined') {
-    container.innerHTML = '<div style="padding:18px;color:#98989a">地图 SDK 未加载</div>';
+    container.textContent = '地图 SDK 未加载';
     return null;
   }
 
   try {
+    container.replaceChildren();
     const map = new AMap.Map(containerId, {
       center: SCHOOL_CENTER,
       zoom: 16,
@@ -803,13 +846,8 @@ function initMap(containerId) {
 
     maps[containerId] = map;
     mapMarkers[containerId] = [];
-    setTimeout(() => {
-      try {
-        map.resize?.();
-      } catch (error) {
-        console.error('[map-resize-error]', containerId, error);
-      }
-    }, 50);
+    ensureMapResizeObserver(containerId, map);
+    map.on?.('complete', () => scheduleMapResize(map));
     return map;
   } catch (error) {
     console.error('[map-init-error]', containerId, error);
@@ -1863,8 +1901,9 @@ async function syncHomeOverviewByTickets() {
 }
 
 function initAllMaps() {
-  initMap('leaflet-map');
+  return initMap('leaflet-map');
 }
+window.initAllMaps = initAllMaps;
 
 function bindHomeMapCommandPanel() {
   const panel = document.getElementById('homeMapCommandPanel');
@@ -1874,9 +1913,7 @@ function bindHomeMapCommandPanel() {
     const collapsed = panel.classList.toggle('is-collapsed');
     toggleBtn.textContent = collapsed ? '展开控制台' : '收起控制台';
     const homeMap = maps['leaflet-map'];
-    if (homeMap?.resize) {
-      setTimeout(() => homeMap.resize(), 0);
-    }
+    scheduleMapResize(homeMap);
   });
 }
 
@@ -1943,6 +1980,7 @@ const homeActiveTask = {
   latestFinding: '',
   timelineNote: '当前无活跃任务',
   findings: [],
+  gaugeRecords: [],
   reportPromptVisible: false,
   reportPromptHandled: false,
   robotConnected: false,
@@ -2111,7 +2149,8 @@ function hideHomeTaskReportPrompt() {
 }
 
 function buildHomeTaskReport() {
-  const scene = HOME_TASK_SCENES[homeActiveTask.scene] || HOME_TASK_SCENES['ev-parking'];
+  const scene = HOME_TASK_SCENES[homeActiveTask.scene];
+  if (!scene) return null;
   const durationText =
     homeActiveTask.startedAt && homeActiveTask.finishedAt
       ? `${homeActiveTask.startedAt} 至 ${homeActiveTask.finishedAt}`
@@ -2152,6 +2191,7 @@ function buildHomeTaskReport() {
 async function openHomeTaskReportModal() {
   const modal = document.getElementById('homeTaskReportModal');
   const report = buildHomeTaskReport();
+  if (!report) return;
   void persistHomeTaskReportToRepo().then((saved) => {
     if (saved?.report?.url) {
       const subtitle = document.getElementById('homeTaskReportSubtitle');
@@ -2234,8 +2274,9 @@ async function requestPatrolTaskStart(scene, { dryRun = true } = {}) {
   return data;
 }
 
-async function requestPatrolReportGenerate(source = 'dashboard') {
-  const response = await fetch(`${API_BASE_URL}/patrol/reports/generate`, {
+async function requestPatrolReportGenerate(source = 'dashboard', sceneKey = homeActiveTask.scene) {
+  if (!HOME_TASK_SCENES[sceneKey]) throw new Error('无法确定报告场景，请先启动对应巡检任务。');
+  const response = await fetch(`${API_BASE_URL}/patrol/reports/generate?scene=${encodeURIComponent(sceneKey)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ source }),
@@ -2257,6 +2298,7 @@ function applyAssistantTaskState(task = {}) {
     taskRunSerial: task.runId,
     violationCount: Number(task.findingCount) || 0,
   });
+  if (Array.isArray(task.gaugeRecords)) homeActiveTask.gaugeRecords = task.gaugeRecords.slice();
   if (Array.isArray(task.findings) && task.findings.length && !homeActiveTask.findings.length) {
     homeActiveTask.findings = task.findings.slice(0, 20).map((item) => ({
       title: item.title || '关键发现',
@@ -2270,7 +2312,7 @@ function applyAssistantTaskState(task = {}) {
 
 async function persistHomeTaskReportToRepo() {
   try {
-    if (homeActiveTask.status !== 'success' && homeActiveTask.status !== 'failure') {
+    if (!HOME_TASK_SCENES[homeActiveTask.scene] || (homeActiveTask.status !== 'success' && homeActiveTask.status !== 'failure')) {
       return null;
     }
     await fetch(`${API_BASE_URL}/patrol/task/sync`, {
@@ -2282,11 +2324,14 @@ async function persistHomeTaskReportToRepo() {
         progressLabel: homeActiveTask.progressLabel,
         findingCount: homeActiveTask.findingCount,
         latestFinding: homeActiveTask.latestFinding,
+        ...(homeActiveTask.scene === 'gauge' && homeActiveTask.gaugeRecords.some((record) => record.capture_image_base64)
+          ? { gaugeRecords: homeActiveTask.gaugeRecords.slice() }
+          : {}),
         runId: homeActiveTask.runId,
         message: homeActiveTask.timelineNote,
       }),
     });
-    return await requestPatrolReportGenerate('dashboard');
+    return await requestPatrolReportGenerate('dashboard', homeActiveTask.scene);
   } catch (error) {
     console.warn('[patrol-report-persist]', error);
     return null;
@@ -2310,6 +2355,25 @@ function bindPatrolReportsEntry() {
   document.getElementById('homePatrolReportsFab')?.addEventListener('click', openPatrolReportsIndex);
 }
 
+async function syncHomeTaskFinding(finding) {
+  if (!homeActiveTask.scene || !finding) return;
+  try {
+    await fetch(`${API_BASE_URL}/patrol/task/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scene: homeActiveTask.scene,
+        status: homeActiveTask.status === 'idle' ? 'running' : homeActiveTask.status,
+        progressLabel: homeActiveTask.progressLabel,
+        finding,
+        runId: homeActiveTask.runId,
+      }),
+    });
+  } catch (error) {
+    console.warn('[patrol-finding-sync]', error);
+  }
+}
+
 function pushHomeTaskFinding(title, text) {
   const finding = {
     title: String(title || '关键发现'),
@@ -2321,6 +2385,7 @@ function pushHomeTaskFinding(title, text) {
   homeActiveTask.findingCount += 1;
   homeActiveTask.latestFinding = `${finding.title} · ${finding.text}`;
   renderHomeActiveTaskPanel();
+  void syncHomeTaskFinding(finding);
 }
 
 function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
@@ -2345,7 +2410,7 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
   }
 
   if (homeActiveTask.scene && homeActiveTask.scene !== sceneKey && homeActiveTask.status === 'running') {
-    // 同时只允许一个任务高亮，后来的执行场景覆盖当前活跃任务
+    return;
   }
 
   homeActiveTask.scene = sceneKey;
@@ -2362,6 +2427,7 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
     homeActiveTask.findingCount = Number(detail.violationCount) || 0;
     homeActiveTask.latestFinding = '';
     homeActiveTask.findings = [];
+    homeActiveTask.gaugeRecords = [];
     homeActiveTask.reportPromptHandled = false;
     homeActiveTask.timelineNote = `${scene.title}执行中`;
     hideHomeTaskReportPrompt();
@@ -2372,17 +2438,63 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
     homeActiveTask.findingCount = detail.violationCount;
   }
 
-  if (nextStatus === 'success' || nextStatus === 'failure') {
+  if (nextStatus === 'failure') {
     homeActiveTask.finishedAt = homeActiveTask.finishedAt || formatTaskClock();
-    homeActiveTask.timelineNote =
-      nextStatus === 'success' ? `${scene.title}已完成` : `${scene.title}异常结束`;
-    if (nextStatus === 'success' && !homeActiveTask.reportPromptHandled) {
-      homeActiveTask.reportPromptHandled = true;
-      showHomeTaskReportPrompt();
-    }
+    homeActiveTask.timelineNote = `${scene.title}????`;
   }
 
   renderHomeActiveTaskPanel();
+}
+
+function finishHomeTaskFromSignal(sceneKey, detail = {}) {
+  const scene = HOME_TASK_SCENES[sceneKey];
+  if (!scene) return;
+  if (homeActiveTask.scene && homeActiveTask.scene !== sceneKey) return;
+  if (homeActiveTask.scene !== sceneKey) {
+    updateHomeActiveTaskFromScene(sceneKey, {
+      controllerStatusRaw: 'RUNNING',
+      taskProgressLabel: '???',
+      taskRunSerial: detail.taskRunSerial,
+      violationCount: Number(detail.findingCount) || 0,
+    });
+  }
+  if (homeActiveTask.status === 'success' && homeActiveTask.reportPromptHandled) return;
+
+  const records = Array.isArray(detail.records) ? detail.records : [];
+  if (sceneKey === 'gauge') homeActiveTask.gaugeRecords = records.slice();
+  if (!homeActiveTask.findings.length && records.length) {
+    homeActiveTask.findings = records.slice(0, 20).map((record) => {
+      if (sceneKey === 'gauge') {
+        const reading = record.reading ?? record.value ?? record.meter_reading ?? '--';
+        return {
+          title: `?? #${record.gauge_index ?? '--'}`,
+          text: `?? ${reading}`,
+          at: record.time || formatTaskClock(),
+        };
+      }
+      const event = Array.isArray(record.plate_ocr_events) ? record.plate_ocr_events[0] : null;
+      const plate = event && (event.plate_text || event.plateText);
+      return {
+        title: record.seq != null ? `?? #${record.seq}` : '????',
+        text: plate ? `?? ${plate}` : '????????',
+        at: record.at ? String(record.at).slice(11, 19) : formatTaskClock(),
+      };
+    });
+    const latest = homeActiveTask.findings[0];
+    if (latest) homeActiveTask.latestFinding = `${latest.title} ? ${latest.text}`;
+  }
+
+  const findingCount = Number(detail.findingCount);
+  if (Number.isFinite(findingCount)) homeActiveTask.findingCount = findingCount;
+  homeActiveTask.status = 'success';
+  homeActiveTask.progressLabel = '??';
+  homeActiveTask.finishedAt = formatTaskClock();
+  homeActiveTask.timelineNote = `${scene.title}???`;
+  renderHomeActiveTaskPanel();
+  if (!homeActiveTask.reportPromptHandled) {
+    homeActiveTask.reportPromptHandled = true;
+    showHomeTaskReportPrompt();
+  }
 }
 
 function updateHomeRobotDashboardPanel(detail) {
@@ -2442,6 +2554,12 @@ function bindRobotDashboardListeners() {
     const d = event?.detail;
     if (!d) return;
     updateHomeActiveTaskFromScene('gauge', d);
+  });
+  window.addEventListener('ev-parking-task-finished', (event) => {
+    finishHomeTaskFromSignal('ev-parking', event?.detail || {});
+  });
+  window.addEventListener('gauge-task-finished', (event) => {
+    finishHomeTaskFromSignal('gauge', event?.detail || {});
   });
   window.addEventListener('robot-violation-event', (event) => {
     const d = event?.detail || {};

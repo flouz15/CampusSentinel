@@ -1,8 +1,10 @@
 """Dispatch, scenario, and model endpoints."""
 
+import time
+
 from django.db import transaction
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -466,8 +468,8 @@ def ai_feedback(request):
 @require_auth_view(allow_dashboard=True)
 @require_http_methods(["GET"])
 def patrol_camera_mjpeg(request):
-    """将 .env 中 PATROL_RAW_CAMERA_RTSP_URL 转为 MJPEG，供巡检页 <img> 显示（浏览器无法直接播 RTSP）。"""
-    from .patrol_rtsp_reader import configured_rtsp_url, ensure_rtsp_reader, get_latest_jpeg
+    """将 .env 中 PATROL_RAW_CAMERA_RTSP_URL（子码流）经 ffmpeg 转 MJPEG，供巡检页 <img> 显示。"""
+    from ..patrol_rtsp_reader import configured_rtsp_url, ensure_rtsp_reader, get_latest_jpeg
 
     url = configured_rtsp_url()
     if not url:

@@ -46,6 +46,9 @@ ALLOWED_HOSTS = ['*']
 # 安保巡检原始画面：RTSP 子码流（账号密码勿写入前端 config，仅放 .env）
 PATROL_RAW_CAMERA_RTSP_URL = os.environ.get("PATROL_RAW_CAMERA_RTSP_URL", "").strip()
 
+# 可选：ffmpeg 路径；未配置时从 PATH 或常见安装路径查找
+PATROL_FFMPEG_PATH = os.environ.get("PATROL_FFMPEG_PATH", "").strip()
+
 # 安保巡检「开始任务」SSH：私钥仅放服务端，勿提交 patrol_ssh.json 中的真实路径到公开仓库
 # 与 manage.py 同级为 backend/ 时，BASE_DIR.parent 为仓库根目录（含 config/）
 _patrol_ssh_default = (BASE_DIR.parent / "config" / "patrol_ssh.json").resolve()

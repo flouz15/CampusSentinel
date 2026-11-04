@@ -10,6 +10,7 @@
   let currentTwist = { linear: { x: 0, y: 0, z: 0 }, angular: { x: 0, y: 0, z: 0 } };
   let reconnectTimer = null;
   let roadDefectPageActive = false;
+  let roadDefectTaskPreserved = false;
   /** 为 true 时仅订阅违停检测可视化话题，否则订阅原始 cameraImage */
   let detectionVisActive = false;
   let keyboardManualOn = false;
@@ -867,7 +868,7 @@
   }
 
   function shouldMaintainRosConnection() {
-    return roadDefectPageActive || !!navSatTopicName() || needsRosDashboardTopics();
+    return roadDefectPageActive || roadDefectTaskPreserved || !!navSatTopicName() || needsRosDashboardTopics();
   }
 
   function removePatrolKindSubs() {
@@ -953,7 +954,7 @@
   function subscribePatrolTopicsFull() {
     if (!ros) return;
     removePatrolKindSubs();
-    subscribePatrolCamera();
+    if (roadDefectPageActive) subscribePatrolCamera();
     const t = topics();
     if (t.battery) {
       const sub = new global.ROSLIB.Topic({
@@ -1151,8 +1152,10 @@
     if (isRosOpen()) {
       subscribeNavSatFix();
       subscribeRobotDashboardTopics();
-      if (roadDefectPageActive) {
+      if (roadDefectPageActive || roadDefectTaskPreserved) {
         subscribePatrolTopicsFull();
+      }
+      if (roadDefectPageActive) {
         setupCmdVel();
       }
       return;
@@ -1166,8 +1169,10 @@
       subscribeNavSatFix();
       subscribeRobotDashboardTopics();
       publishRobotDashboardState();
-      if (roadDefectPageActive) {
+      if (roadDefectPageActive || roadDefectTaskPreserved) {
         subscribePatrolTopicsFull();
+      }
+      if (roadDefectPageActive) {
         setupCmdVel();
       }
     });
@@ -1423,6 +1428,7 @@
     },
     onRoadDefectPageShown: function () {
       roadDefectPageActive = true;
+      roadDefectTaskPreserved = false;
       setPatrolTaskField('roadDefectTaskRobotId', patrolRobotId());
       bindManualControls();
       bindPatrolStartTask();
@@ -1439,14 +1445,19 @@
       }
       connectInternal();
     },
-    onRoadDefectPageHidden: function () {
+    onRoadDefectPageHidden: function (preserveTask) {
       stopPatrolViewportResizeObserver();
-      stopPatrolTaskStatusPoll();
       roadDefectPageActive = false;
+      roadDefectTaskPreserved = !!preserveTask;
       detectionVisActive = false;
       updateDetectionVisToggleUi();
       setPatrolMjpegStreamActive(false);
       setKeyboardManualEnabled(false);
+      if (roadDefectTaskPreserved) {
+        removePatrolCameraSubs();
+        return;
+      }
+      stopPatrolTaskStatusPoll();
       removePatrolKindSubs();
       stopCmdVelLoop();
       if (cmdVelPub) {
@@ -1470,7 +1481,10 @@
         );
       }
     },
-    disconnect: teardownRos,
+    disconnect: function () {
+      roadDefectTaskPreserved = false;
+      teardownRos();
+    },
   };
 
   try {
