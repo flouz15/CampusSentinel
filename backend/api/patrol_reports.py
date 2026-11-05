@@ -88,6 +88,82 @@ def _save_gauge_images(records: list[dict[str, Any]], run_id: str) -> list[dict[
     return saved
 
 
+def _save_finding_images(findings: list[dict[str, Any]], run_id: str, scene_key: str) -> list[dict[str, Any]]:
+    image_root = ensure_report_root() / "patrol-images"
+    saved = []
+    safe_run = re.sub(r"[^0-9A-Za-z_-]", "-", run_id or "task")[:48]
+    safe_scene = _safe_slug(scene_key)
+    for index, item in enumerate(findings, 1):
+        record = dict(item)
+        raw = str(record.pop("imageBase64", "") or "").strip()
+        if raw:
+            mime = "image/jpeg"
+            match = re.match(r"^data:(image/(?:jpeg|png|webp));base64,", raw, re.I)
+            if match:
+                mime = match.group(1).lower()
+                raw = raw[match.end():]
+            try:
+                image_bytes = base64.b64decode(raw, validate=True) if len(raw) <= 16 * 1024 * 1024 else b""
+                if len(image_bytes) <= 12 * 1024 * 1024:
+                    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                        suffix = "png"
+                    elif image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
+                        suffix = "webp"
+                    elif image_bytes.startswith(b"\xff\xd8\xff"):
+                        suffix = "jpg"
+                    else:
+                        suffix = ""
+                    if suffix:
+                        image_root.mkdir(parents=True, exist_ok=True)
+                        image_name = f"{safe_scene}-{safe_run}-{index}.{suffix}"
+                        (image_root / image_name).write_bytes(image_bytes)
+                        record["imageUrl"] = f"/report/patrol-images/{image_name}"
+            except (binascii.Error, ValueError):
+                pass
+        saved.append(record)
+    return saved
+
+
+def _finding_summary(scene_title: str, findings: list[dict[str, Any]]) -> str:
+    lines = [
+        f"{item.get('title') or '关键发现'}：{item.get('text') or '未提供文字描述'}"
+        for item in findings
+    ]
+    if not lines:
+        lines = ["本轮未收到检测发现。"]
+    fallback = "；".join(lines) + "。"
+    try:
+        from .views.common import DEEPSEEK_API_KEY, DEEPSEEK_COMPAT_BASE_URL, DEEPSEEK_MODEL, DEEPSEEK_TIMEOUT_SECONDS
+        import requests
+
+        if not DEEPSEEK_API_KEY:
+            return fallback + "DeepSeek 未配置，以上为原始巡检结果摘要。"
+        response = requests.post(
+            f"{DEEPSEEK_COMPAT_BASE_URL}/chat/completions",
+            headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"},
+            json={
+                "model": DEEPSEEK_MODEL,
+                "temperature": 0.2,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": f"你是{scene_title}报告撰写助手。只根据提供的巡检发现，用简体中文写一段简洁、客观的总结和处置建议；不得编造地点、数量、严重程度、原因或未提供的事实。数据不足时明确建议人工复核。",
+                    },
+                    {"role": "user", "content": "请总结本轮巡检发现：\n" + "\n".join(lines)},
+                ],
+            },
+            timeout=DEEPSEEK_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        choices = response.json().get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else ""
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    except Exception:
+        pass
+    return fallback + "DeepSeek 总结暂不可用，请结合逐项发现和抓拍图人工复核。"
+
+
 def report_root() -> Path:
     configured = getattr(django_settings, "PATROL_REPORT_ROOT", None)
     if configured:
@@ -201,11 +277,11 @@ def render_report_html(payload: dict[str, Any]) -> str:
     timeline = payload.get("timeline") or []
     findings = payload.get("findings") or []
     metric_html = "".join(
-        f"<div class='metric'><span>{item.get('label', '')}</span><strong>{item.get('value', '')}</strong></div>"
+        f"<div class='metric'><span>{html.escape(str(item.get('label', '')))}</span><strong>{html.escape(str(item.get('value', '')))}</strong></div>"
         for item in metrics
     )
     timeline_html = "".join(
-        f"<li><strong>{item.get('title', '')}</strong><span>{item.get('text', '')}</span></li>"
+        f"<li><strong>{html.escape(str(item.get('title', '')))}</strong><span>{html.escape(str(item.get('text', '')))}</span></li>"
         for item in timeline
     )
     finding_items = []
@@ -223,7 +299,7 @@ def render_report_html(payload: dict[str, Any]) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{payload.get('title') or '巡检报告'}</title>
+  <title>{html.escape(str(payload.get('title') or '巡检报告'))}</title>
   <style>
     :root {{
       color-scheme: dark;
@@ -316,9 +392,9 @@ def render_report_html(payload: dict[str, Any]) -> str:
 <body>
   <div class="wrap">
     <div class="eyebrow">Campus Patrol Report</div>
-    <h1>{payload.get('title') or '巡检报告'}</h1>
-    <div class="meta">场景：{payload.get('sceneTitle') or '--'} · 任务号：{payload.get('runId') or '--'} · 生成时间：{payload.get('generatedAt') or '--'}</div>
-    <p class="summary">{payload.get('summary') or ''}</p>
+    <h1>{html.escape(str(payload.get('title') or '巡检报告'))}</h1>
+    <div class="meta">场景：{html.escape(str(payload.get('sceneTitle') or '--'))} · 任务号：{html.escape(str(payload.get('runId') or '--'))} · 生成时间：{html.escape(str(payload.get('generatedAt') or '--'))}</div>
+    <p class="summary">{html.escape(str(payload.get('summary') or ''))}</p>
     <div class="metrics">{metric_html}</div>
     <h2>执行时间线</h2>
     <ul>{timeline_html or '<li><strong>暂无时间线</strong><span>本轮未记录执行节点。</span></li>'}</ul>
@@ -386,7 +462,11 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         if not findings:
             findings = [{"title": "本轮结果", "text": "未收到仪表识别结果。"}]
     else:
-        findings = state.get("findings") or []
+        findings = _save_finding_images(
+            state.get("findings") or [],
+            str(state.get("runId") or "task"),
+            scene["key"],
+        )
     duration = " -- "
     if state.get("startedAt") and state.get("finishedAt"):
         duration = f"{state['startedAt']} 至 {state['finishedAt']}"
@@ -397,11 +477,7 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         "scene": scene["key"],
         "sceneTitle": scene["title"],
         "title": f"{scene['title']}任务报告",
-        "summary": _gauge_summary(gauge_records) if scene["key"] == "gauge" else (
-            f"{scene['title']}已结束。本轮状态为「{status_text}」，"
-            f"共回传 {int(state.get('findingCount') or 0)} 条关键发现。"
-            + (f"最近一条：{state.get('latestFinding')}。" if state.get("latestFinding") else "")
-        ),
+        "summary": _gauge_summary(gauge_records) if scene["key"] == "gauge" else _finding_summary(scene["title"], findings),
         "status": status,
         "runId": state.get("runId") or "",
         "generatedAt": timezone.localtime().strftime("%Y-%m-%d %H:%M:%S"),

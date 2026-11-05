@@ -31,6 +31,10 @@ def patrol_task_status(request):
         {key: value for key, value in record.items() if key != "capture_image_base64"}
         for record in task.get("gaugeRecords") or []
     ]
+    task["findings"] = [
+        {key: value for key, value in finding.items() if key != "imageBase64"}
+        for finding in task.get("findings") or []
+    ]
     return JsonResponse(
         {
             "success": True,
@@ -89,6 +93,10 @@ def patrol_task_sync(request):
     task["gaugeRecords"] = [
         {key: value for key, value in record.items() if key != "capture_image_base64"}
         for record in task.get("gaugeRecords") or []
+    ]
+    task["findings"] = [
+        {key: value for key, value in finding.items() if key != "imageBase64"}
+        for finding in task.get("findings") or []
     ]
     return JsonResponse({"success": True, "task": task})
 

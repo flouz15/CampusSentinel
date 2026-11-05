@@ -4530,6 +4530,18 @@ body::before {
   color: #e8fbff;
 }
 
+.home-task-report-finding img {
+  display: block;
+  width: min(100%, 520px);
+  max-height: 320px;
+  margin-top: 8px;
+  object-fit: contain;
+  object-position: left center;
+  border: 1px solid rgba(0, 224, 255, 0.18);
+  border-radius: 6px;
+  background: #03080d;
+}
+
 @media (max-width: 720px) {
   .home-task-report-grid {
     grid-template-columns: 1fr;

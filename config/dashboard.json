@@ -56,6 +56,14 @@
     "violationBoolStringMaxSkewMs": 200
     ,
 
+    // --- 道路缺陷检测 ---
+    "roadDefectHasViolation": "/road_detection_ros/has_violation",
+    "roadDefectHasViolationMessageType": "std_msgs/Bool",
+    "roadDefectVisualization": "/road_detection_ros/vis",
+    "roadDefectVisualizationMessageType": "sensor_msgs/CompressedImage",
+    "roadDefectDetection": "/road_detection_ros/violation_detection",
+    "roadDefectDetectionMessageType": "std_msgs/String",
+
     // --- 仪表巡检结果（机器人端识别后发布 JSON 字符串）---
     "gaugeResult": "/gauge_task/result_json",
     "gaugeResultMessageType": "std_msgs/String",

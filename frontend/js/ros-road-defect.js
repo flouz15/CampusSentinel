@@ -441,8 +441,7 @@
   let prevControllerForTaskSerial = '';
   let taskRunSerial = 0;
   let violationCountSession = 0;
-  let violationArmed = false;
-  let lastViolationArmTime = 0;
+  let roadDefectHasViolationLatest = false;
 
   function controllerStatusTopicName() {
     return String(topics().controllerStatus || '').trim();
@@ -454,24 +453,19 @@
     return 1000;
   }
 
-  function violationSkewMs() {
-    const v = Number(topics().violationBoolStringMaxSkewMs);
-    if (Number.isFinite(v)) return Math.max(50, Math.min(2000, v));
-    return 200;
+  function roadDefectHasViolationTopicName() {
+    return String(topics().roadDefectHasViolation || '').trim();
   }
 
-  function violationHasTopicName() {
-    return String(topics().violationHasViolation || '').trim();
-  }
-
-  function violationDetectionTopicName() {
-    return String(topics().violationDetection || '').trim();
+  function roadDefectDetectionTopicName() {
+    return String(topics().roadDefectDetection || '').trim();
   }
 
   function needsRosDashboardTopics() {
     return (
       !!controllerStatusTopicName() ||
-      (!!violationHasTopicName() && !!violationDetectionTopicName())
+      !!roadDefectHasViolationTopicName() ||
+      !!roadDefectDetectionTopicName()
     );
   }
 
@@ -524,7 +518,11 @@
             : '--';
     }
     if (vEl) vEl.textContent = String(violationCountSession);
-    if (pEl) pEl.textContent = taskProgressLabelFromStatus(u);
+    if (pEl) {
+      pEl.textContent = u === 'RUNNING' && roadDefectHasViolationLatest
+        ? '发现道路缺陷'
+        : taskProgressLabelFromStatus(u);
+    }
   }
 
   function publishRobotDashboardState() {
@@ -576,33 +574,29 @@
       controllerSampleTimer = setInterval(onControllerSampleTimer, controllerSampleIntervalMs());
       onControllerSampleTimer();
     }
-    const vHas = violationHasTopicName();
-    const vDet = violationDetectionTopicName();
-    if (vHas && vDet) {
+    const vHas = roadDefectHasViolationTopicName();
+    const vDet = roadDefectDetectionTopicName();
+    if (vHas) {
       const subB = new global.ROSLIB.Topic({
         ros: ros,
         name: vHas,
-        messageType: t.violationHasViolationMessageType || 'std_msgs/Bool',
+        messageType: t.roadDefectHasViolationMessageType || 'std_msgs/Bool',
       });
       subB.__kind = 'dashboard';
       subB.subscribe(function (msg) {
-        if (msg.data === true) {
-          violationArmed = true;
-          lastViolationArmTime = Date.now();
-        }
+        roadDefectHasViolationLatest = msg.data === true;
+        publishRobotDashboardState();
       });
       subs.push(subB);
+    }
+    if (vDet) {
       const subS = new global.ROSLIB.Topic({
         ros: ros,
         name: vDet,
-        messageType: t.violationDetectionMessageType || 'std_msgs/String',
+        messageType: t.roadDefectDetectionMessageType || 'std_msgs/String',
       });
       subS.__kind = 'dashboard';
       subS.subscribe(function (msg) {
-        const skew = violationSkewMs();
-        const within = Date.now() - lastViolationArmTime <= skew;
-        if (!violationArmed && !within) return;
-        violationArmed = false;
         const raw = msg.data != null ? String(msg.data) : '';
         let parsed = null;
         try {
@@ -610,7 +604,8 @@
         } catch (_) {
           return;
         }
-        violationCountSession += 1;
+        const detections = Array.isArray(parsed.detections) ? parsed.detections : [];
+        violationCountSession += Math.max(1, detections.length);
         const fix = latestNavFix;
         try {
           global.dispatchEvent(
@@ -619,7 +614,8 @@
                 seq: parsed.seq,
                 latency_ms: parsed.latency_ms,
                 frame_jpeg_base64: parsed.frame_jpeg_base64,
-                plate_ocr_events: parsed.plate_ocr_events,
+                defect_types: Array.isArray(parsed.defect_types) ? parsed.defect_types : [],
+                detections: detections,
                 robotLatWgs: fix && Number.isFinite(fix.lat) ? fix.lat : null,
                 robotLngWgs: fix && Number.isFinite(fix.lng) ? fix.lng : null,
               },
@@ -1008,14 +1004,13 @@
 
   function detectionVisualizationTopicName() {
     const t = topics();
-    return String(t.detectionVisualizationTopic || t.cameraCompressed || '').trim();
+    return String(t.roadDefectVisualization || '').trim();
   }
 
   function detectionVisualizationMessageType() {
     const t = topics();
     return (
-      t.detectionVisualizationMessageType ||
-      t.cameraCompressedMessageType ||
+      t.roadDefectVisualizationMessageType ||
       'sensor_msgs/Image'
     );
   }
@@ -1095,7 +1090,7 @@
       if (!detectionVisActive && !detTopic) {
         if (typeof global.alert === 'function') {
           global.alert(
-            '未配置违停检测可视化话题。请在 config/dashboard.json 的 rosTopics 中设置 detectionVisualizationTopic（及 detectionVisualizationMessageType）。',
+            '未配置道路缺陷可视化话题。请在 config/dashboard.json 的 rosTopics 中设置 roadDefectVisualization（及 roadDefectVisualizationMessageType）。',
           );
         }
         return;

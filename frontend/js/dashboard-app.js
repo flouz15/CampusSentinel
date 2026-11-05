@@ -1985,6 +1985,8 @@ const homeActiveTask = {
   reportPromptHandled: false,
   robotConnected: false,
 };
+const pendingHomeFindingSyncs = new Set();
+let homeFindingSyncQueue = Promise.resolve();
 
 function normalizeTaskStatus(raw) {
   const value = String(raw || '').trim().toUpperCase();
@@ -2192,12 +2194,7 @@ async function openHomeTaskReportModal() {
   const modal = document.getElementById('homeTaskReportModal');
   const report = buildHomeTaskReport();
   if (!report) return;
-  void persistHomeTaskReportToRepo().then((saved) => {
-    if (saved?.report?.url) {
-      const subtitle = document.getElementById('homeTaskReportSubtitle');
-      if (subtitle) subtitle.textContent = `${report.subtitle} · 已写入 ${saved.report.url}`;
-    }
-  });
+  const savedPromise = persistHomeTaskReportToRepo();
   const title = document.getElementById('homeTaskReportTitle');
   const subtitle = document.getElementById('homeTaskReportSubtitle');
   const summary = document.getElementById('homeTaskReportSummary');
@@ -2206,26 +2203,38 @@ async function openHomeTaskReportModal() {
   const findings = document.getElementById('homeTaskReportFindings');
   if (!modal) return;
 
-  if (title) title.textContent = report.title;
-  if (subtitle) subtitle.textContent = report.subtitle;
-  if (summary) summary.textContent = report.summary;
-  if (metrics) {
-    metrics.innerHTML = report.metrics
-      .map((item) => `<div class="home-task-report-metric"><span>${item.label}</span><strong>${item.value}</strong></div>`)
-      .join('');
-  }
-  if (timeline) {
-    timeline.innerHTML = report.timeline
-      .map((item) => `<div class="home-task-report-timeline-item"><strong>${item.title}</strong><span>${item.text}</span></div>`)
-      .join('');
-  }
-  if (findings) {
-    findings.innerHTML = report.findings
-      .map((item) => `<div class="home-task-report-finding"><strong>${item.title}</strong><span>${item.text}</span></div>`)
-      .join('');
-  }
+  const render = (payload, subtitleText = payload.subtitle || report.subtitle) => {
+    if (title) title.textContent = payload.title || report.title;
+    if (subtitle) subtitle.textContent = subtitleText;
+    if (summary) summary.textContent = payload.summary || report.summary;
+    if (metrics) {
+      metrics.innerHTML = (payload.metrics || [])
+        .map((item) => `<div class="home-task-report-metric"><span>${escapeHomeText(item.label)}</span><strong>${escapeHomeText(item.value)}</strong></div>`)
+        .join('');
+    }
+    if (timeline) {
+      timeline.innerHTML = (payload.timeline || [])
+        .map((item) => `<div class="home-task-report-timeline-item"><strong>${escapeHomeText(item.title)}</strong><span>${escapeHomeText(item.text)}</span></div>`)
+        .join('');
+    }
+    if (findings) {
+      findings.innerHTML = (payload.findings || [])
+        .map((item) => {
+          const imageUrl = item.imageUrl ? resolvePatrolReportUrl(item.imageUrl) : '';
+          const image = imageUrl ? `<img src="${escapeHomeText(imageUrl)}" alt="巡检抓拍图" loading="lazy">` : '';
+          return `<div class="home-task-report-finding"><strong>${escapeHomeText(item.title)}</strong><span>${escapeHomeText(item.text)}</span>${image}</div>`;
+        })
+        .join('');
+    }
+  };
+  render(report);
   hideHomeTaskReportPrompt();
   modal.hidden = false;
+  void savedPromise.then((saved) => {
+    if (saved?.report) {
+      render(saved.report, `${report.subtitle} · 已写入 ${saved.report.url || '报告记录'}`);
+    }
+  });
 }
 
 function closeHomeTaskReportModal() {
@@ -2315,6 +2324,9 @@ async function persistHomeTaskReportToRepo() {
     if (!HOME_TASK_SCENES[homeActiveTask.scene] || (homeActiveTask.status !== 'success' && homeActiveTask.status !== 'failure')) {
       return null;
     }
+    while (pendingHomeFindingSyncs.size) {
+      await Promise.all([...pendingHomeFindingSyncs]);
+    }
     await fetch(`${API_BASE_URL}/patrol/task/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2358,7 +2370,7 @@ function bindPatrolReportsEntry() {
 async function syncHomeTaskFinding(finding) {
   if (!homeActiveTask.scene || !finding) return;
   try {
-    await fetch(`${API_BASE_URL}/patrol/task/sync`, {
+    const response = await fetch(`${API_BASE_URL}/patrol/task/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2369,23 +2381,64 @@ async function syncHomeTaskFinding(finding) {
         runId: homeActiveTask.runId,
       }),
     });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (error) {
     console.warn('[patrol-finding-sync]', error);
   }
 }
 
-function pushHomeTaskFinding(title, text) {
+function compactFindingImage(rawBase64) {
+  const raw = String(rawBase64 || '').replace(/^data:image\/[\w.+-]+;base64,/i, '');
+  if (!raw) return Promise.resolve('');
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => {
+      const canvas = document.createElement('canvas');
+      let scale = Math.min(1, 1280 / image.naturalWidth);
+      let dataUrl = '';
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) break;
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL('image/jpeg', Math.max(0.45, 0.78 - attempt * 0.08));
+        if (dataUrl.length <= 1_800_000) break;
+        scale *= 0.75;
+      }
+      resolve(dataUrl.length <= 1_800_000 ? dataUrl.slice(dataUrl.indexOf(',') + 1) : '');
+    };
+    image.onerror = () => resolve(raw.length <= 1_800_000 ? raw : '');
+    image.src = `data:image/jpeg;base64,${raw}`;
+  });
+}
+
+function queueHomeTaskFindingSync(finding) {
+  const sync = homeFindingSyncQueue.then(async () => {
+    if (finding.imageBase64) {
+      finding.imageBase64 = await compactFindingImage(finding.imageBase64);
+      if (!finding.imageBase64) delete finding.imageBase64;
+    }
+    await syncHomeTaskFinding(finding);
+  }).catch((error) => console.warn('[patrol-finding-sync]', error));
+  homeFindingSyncQueue = sync;
+  pendingHomeFindingSyncs.add(sync);
+  void sync.finally(() => pendingHomeFindingSyncs.delete(sync));
+}
+
+function pushHomeTaskFinding(title, text, imageBase64 = '') {
   const finding = {
     title: String(title || '关键发现'),
     text: String(text || ''),
     at: formatTaskClock(),
+    ...(imageBase64 ? { imageBase64: String(imageBase64).replace(/^data:image\/[\w.+-]+;base64,/i, '') } : {}),
   };
   homeActiveTask.findings.unshift(finding);
   if (homeActiveTask.findings.length > 20) homeActiveTask.findings = homeActiveTask.findings.slice(0, 20);
   homeActiveTask.findingCount += 1;
   homeActiveTask.latestFinding = `${finding.title} · ${finding.text}`;
   renderHomeActiveTaskPanel();
-  void syncHomeTaskFinding(finding);
+  queueHomeTaskFindingSync(finding);
 }
 
 function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
@@ -2606,6 +2659,7 @@ function bindRobotDashboardListeners() {
     pushHomeTaskFinding(
       d.seq != null ? `违停 #${d.seq}` : '违停发现',
       pt ? `车牌 ${pt}` : '已回传抓拍画面',
+      d.frame_jpeg_base64 || '',
     );
   });
   window.addEventListener('road-defect-detection-event', (event) => {
@@ -2619,7 +2673,10 @@ function bindRobotDashboardListeners() {
     }
     pushHomeTaskFinding(
       d.seq != null ? `缺陷 #${d.seq}` : '道路缺陷发现',
-      '已回传缺陷检测结果',
+      Array.isArray(d.defect_types) && d.defect_types.length
+        ? d.defect_types.join('、')
+        : '已回传缺陷检测结果',
+      d.frame_jpeg_base64 || '',
     );
   });
 }

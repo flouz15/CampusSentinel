@@ -152,6 +152,9 @@ def update_task_status(
                 "text": str(finding.get("text") or ""),
                 "at": str(finding.get("at") or _now_text()),
             }
+            image_base64 = str(finding.get("imageBase64") or "").strip()
+            if image_base64 and len(image_base64) <= 16 * 1024 * 1024:
+                item["imageBase64"] = image_base64
             findings = [item, *[dict(row) for row in _TASK_STATE.get("findings") or []]]
             payload["findings"] = findings[:20]
             payload["findingCount"] = max(int(_TASK_STATE.get("findingCount") or 0) + 1, len(findings))
