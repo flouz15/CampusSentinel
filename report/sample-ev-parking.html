@@ -90,20 +90,23 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .finding-image { display: block; width: min(100%, 520px); max-height: 360px; object-fit: contain; object-position: left center; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: #03080d; }
+    .route-map { display:block; width:100%; max-height:620px; object-fit:contain; margin-top:12px; border:1px solid var(--line); border-radius:6px; background:#f3f6f4; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="eyebrow">Campus Patrol Report</div>
     <h1>电动车违停巡检示例报告</h1>
-    <div class="meta">场景：电动车违停巡检 · 任务号：SAMPLE-EV-PARKING · 生成时间：2026-10-22 11:37:27</div>
+    <div class="meta">场景：电动车违停巡检 · 任务号：SAMPLE-EV-PARKING · 生成时间：2026-11-11 11:56:30</div>
     <p class="summary">示例报告：本轮电动车违停巡检覆盖教学楼与宿舍区主干道，共回传 3 处疑似违停点，建议安保复核后闭环。</p>
     <div class="metrics"><div class='metric'><span>巡检场景</span><strong>电动车违停巡检</strong></div><div class='metric'><span>发现数量</span><strong>3</strong></div><div class='metric'><span>执行时段</span><strong>08:10 - 08:42</strong></div><div class='metric'><span>闭环建议</span><strong>现场复核</strong></div></div>
+    <h2>本轮真实地图轨迹</h2><img class="route-map" src="/report/patrol-images/ev-parking-SAMPLE-EV-PARKING-route.jpg" alt="巡检机器人真实地图轨迹与异常点截图" loading="lazy">
     <h2>执行时间线</h2>
     <ul><li><strong>任务启动</strong><span>08:10 启动电动车违停巡检</span></li><li><strong>现场执行</strong><span>08:18 进入宿舍区主干道</span></li><li><strong>结果回传</strong><span>08:35 累计回传 3 条违停抓拍</span></li><li><strong>任务完成</strong><span>08:42 任务正常结束</span></li></ul>
     <h2>关键发现</h2>
-    <ul><li><strong>违停 #1</strong><span>图书馆东侧非机动车道，疑似电动车占道</span></li><li><strong>违停 #2</strong><span>2 号宿舍楼下消防通道口，车牌 OCR 待复核</span></li><li><strong>违停 #3</strong><span>食堂西侧人行道，建议安保现场确认</span></li></ul>
-    <div class="footer">文件由校园智能巡检助手自动生成，可从首页智能巡检助手下方的「巡检报告」入口访问历史报告。</div>
+    <ul><li><strong>违停车辆A</strong><span>检测到疑似违停车辆，建议现场核查。</span></li><li><strong>违停车辆B</strong><span>检测到疑似违停车辆，建议现场核查。</span></li><li><strong>违停车辆C</strong><span>检测到疑似违停车辆，建议现场核查。</span></li></ul>
+    <div class="footer">文件由校园智能巡检助手自动生成，可从首页智能巡检助手下方的「巡检报告」入口打开报告记录页。</div>
   </div>
 </body>
 </html>

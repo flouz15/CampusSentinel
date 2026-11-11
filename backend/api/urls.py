@@ -60,6 +60,7 @@ urlpatterns = [
     path('patrol/task/start', views.patrol_task_start, name='patrol_task_start'),
     path('patrol/task/finish', views.patrol_task_finish, name='patrol_task_finish'),
     path('patrol/task/sync', views.patrol_task_sync, name='patrol_task_sync'),
+    path('patrol/rosbridge-log', views.patrol_rosbridge_log, name='patrol_rosbridge_log'),
     path('patrol/reports', views.patrol_report_list, name='patrol_report_list'),
     path('patrol/reports/generate', views.patrol_report_generate, name='patrol_report_generate'),
     path('reports/<uuid:report_id>/timeline', views.report_timeline, name='report_timeline'),

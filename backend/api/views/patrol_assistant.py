@@ -19,7 +19,20 @@ from ..patrol_task_control import (
     start_task,
     update_task_status,
 )
+from ..rosbridge_diagnostics import write_rosbridge_diagnostic
 from .common import _get_request_data, _parse_int, require_auth_view
+
+
+@csrf_exempt
+@require_auth_view(allow_dashboard=True)
+@require_http_methods(["POST"])
+def patrol_rosbridge_log(request):
+    payload = _get_request_data(request)
+    try:
+        write_rosbridge_diagnostic(payload)
+    except ValueError as exc:
+        return JsonResponse({"success": False, "error": str(exc)}, status=400)
+    return JsonResponse({"success": True})
 
 
 @require_auth_view(allow_dashboard=True)
@@ -31,6 +44,7 @@ def patrol_task_status(request):
         {key: value for key, value in record.items() if key != "capture_image_base64"}
         for record in task.get("gaugeRecords") or []
     ]
+    task["routeMapBase64"] = ""
     task["findings"] = [
         {key: value for key, value in finding.items() if key != "imageBase64"}
         for finding in task.get("findings") or []
@@ -87,6 +101,8 @@ def patrol_task_sync(request):
         latest_finding=payload.get("latestFinding"),
         finding=payload.get("finding") if isinstance(payload.get("finding"), dict) else None,
         gauge_records=payload.get("gaugeRecords") if isinstance(payload.get("gaugeRecords"), list) else None,
+        route_points=payload.get("routePoints") if isinstance(payload.get("routePoints"), list) else None,
+        route_map_base64=payload.get("routeMapBase64"),
         message=payload.get("message"),
         run_id=payload.get("runId"),
     )
@@ -94,6 +110,7 @@ def patrol_task_sync(request):
         {key: value for key, value in record.items() if key != "capture_image_base64"}
         for record in task.get("gaugeRecords") or []
     ]
+    task["routeMapBase64"] = ""
     task["findings"] = [
         {key: value for key, value in finding.items() if key != "imageBase64"}
         for finding in task.get("findings") or []
@@ -172,7 +189,7 @@ def handle_assistant_task_command(question: str) -> dict | None:
         }
 
     if action == "start_task":
-        result = start_task(intent["scene"], dry_run=True)
+        result = start_task(intent["scene"], dry_run=False)
         if not result.get("success"):
             return {
                 "handled": True,
@@ -182,8 +199,9 @@ def handle_assistant_task_command(question: str) -> dict | None:
                 "result": result,
             }
         task = result["task"]
+        scene_title = intent.get("sceneTitle") or intent["scene"]
         answer = (
-            f"已启动{intent.get('sceneTitle') or intent['scene']}。"
+            f"{scene_title}任务已开始执行。"
             f"任务号 {task.get('runId') or '--'}，当前状态：执行中。"
             "你可随时问我任务状态；完成后可让我生成巡检报告。"
         )

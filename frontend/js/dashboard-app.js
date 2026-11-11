@@ -127,6 +127,7 @@ let rosNavSatTrackPolyline = null;
 let rosNavSatTrackPath = [];
 /** 首页地图：ROS 违停事件点位（与检索清空无关） */
 let homeViolationMarkers = [];
+let homeRoadDefectMarkers = [];
 
 const campusLocations = {
   图书馆: { pos: [109.186171, 34.366146], type: 'building' },
@@ -840,6 +841,7 @@ function initMap(containerId) {
       zoom: 16,
       mapStyle: containerId === 'leaflet-map' ? 'amap://styles/normal' : 'amap://styles/dark',
       viewMode: '2D',
+      WebGLParams: { preserveDrawingBuffer: true },
     });
     map.addControl(new AMap.Scale());
     map.addControl(new AMap.ToolBar({ position: { top: '10px', right: '10px' } }));
@@ -916,9 +918,16 @@ function updateRosNavSatHomeMarker(lng, lat) {
 }
 
 function appendRosNavSatTrackPoint(gcjLng, gcjLat) {
+  if (!Number.isFinite(gcjLng) || !Number.isFinite(gcjLat)) return;
+  if (['ev-parking', 'road-defect'].includes(homeActiveTask.scene) && homeActiveTask.status === 'running') {
+    const taskPrev = homeActiveTask.routePoints[homeActiveTask.routePoints.length - 1];
+    if (!taskPrev || taskPrev[0] !== gcjLng || taskPrev[1] !== gcjLat) {
+      homeActiveTask.routePoints.push([gcjLng, gcjLat]);
+      if (homeActiveTask.routePoints.length > 500) homeActiveTask.routePoints.shift();
+    }
+  }
   const map = maps['leaflet-map'];
   if (!map || typeof AMap === 'undefined') return;
-  if (!Number.isFinite(gcjLng) || !Number.isFinite(gcjLat)) return;
   const prev = rosNavSatTrackPath[rosNavSatTrackPath.length - 1];
   if (prev && prev[0] === gcjLng && prev[1] === gcjLat) return;
   rosNavSatTrackPath.push([gcjLng, gcjLat]);
@@ -936,6 +945,18 @@ function appendRosNavSatTrackPoint(gcjLng, gcjLat) {
   } else {
     rosNavSatTrackPolyline.setPath(rosNavSatTrackPath);
   }
+}
+
+function resetHomeTaskMapLayers() {
+  const map = maps['leaflet-map'];
+  if (map) {
+    if (rosNavSatTrackPolyline) map.remove?.(rosNavSatTrackPolyline);
+    [...homeViolationMarkers, ...homeRoadDefectMarkers].forEach((marker) => map.remove?.(marker));
+  }
+  rosNavSatTrackPolyline = null;
+  rosNavSatTrackPath = [];
+  homeViolationMarkers = [];
+  homeRoadDefectMarkers = [];
 }
 
 function navSatFixEmitIntervalSec() {
@@ -1981,6 +2002,8 @@ const homeActiveTask = {
   timelineNote: '当前无活跃任务',
   findings: [],
   gaugeRecords: [],
+  routePoints: [],
+  generatedReport: null,
   reportPromptVisible: false,
   reportPromptHandled: false,
   robotConnected: false,
@@ -1996,6 +2019,14 @@ function normalizeTaskStatus(raw) {
     return 'failure';
   }
   return 'idle';
+}
+
+function normalizeHomeTaskDisplayText(value, fallback = '--') {
+  const text = String(value ?? '').trim();
+  if (!text || /^[\s?？\-—–]+$/.test(text) || ['n/a', 'none', 'null', 'undefined', 'nan'].includes(text.toLowerCase())) {
+    return fallback;
+  }
+  return text;
 }
 
 function formatTaskClock(value = new Date()) {
@@ -2031,6 +2062,11 @@ function syncHomeTaskCardHighlight() {
       else tag.textContent = '待命';
     }
   });
+}
+
+function isHomeTaskSceneHighlighted(sceneKey) {
+  const activeCard = document.querySelector('.home-task-progress-card.is-active-task[data-task-scene]');
+  return activeCard?.getAttribute('data-task-scene') === sceneKey;
 }
 
 function getHomeTaskCurrentView() {
@@ -2137,11 +2173,12 @@ function showHomeTaskReportPrompt() {
   const title = document.getElementById('homeTaskReportPromptTitle');
   const text = document.getElementById('homeTaskReportPromptText');
   const scene = HOME_TASK_SCENES[homeActiveTask.scene];
-  if (!prompt || !scene) return;
+  if (!prompt || !scene) return false;
   if (title) title.textContent = `${scene.title}已完成`;
   if (text) text.textContent = `本轮共回传 ${homeActiveTask.findingCount} 条结果，是否立即生成任务报告？`;
   prompt.hidden = false;
   homeActiveTask.reportPromptVisible = true;
+  return true;
 }
 
 function hideHomeTaskReportPrompt() {
@@ -2172,7 +2209,7 @@ function buildHomeTaskReport() {
     ],
     timeline: [
       { title: '任务启动', text: homeActiveTask.startedAt ? `启动于 ${homeActiveTask.startedAt}` : '已启动' },
-      { title: '现场执行', text: homeActiveTask.progressLabel || '已执行' },
+      { title: '现场执行', text: normalizeHomeTaskDisplayText(homeActiveTask.progressLabel, '执行进度未回传') },
       {
         title: '结果回传',
         text: homeActiveTask.findingCount
@@ -2187,6 +2224,7 @@ function buildHomeTaskReport() {
     findings: homeActiveTask.findings.length
       ? homeActiveTask.findings.slice(0, 8)
       : [{ title: '暂无关键发现', text: '本轮任务未回传检测结果。' }],
+    routePoints: homeActiveTask.routePoints.slice(),
   };
 }
 
@@ -2194,11 +2232,14 @@ async function openHomeTaskReportModal() {
   const modal = document.getElementById('homeTaskReportModal');
   const report = buildHomeTaskReport();
   if (!report) return;
-  const savedPromise = persistHomeTaskReportToRepo();
+  const savedPromise = homeActiveTask.generatedReport
+    ? Promise.resolve({ report: homeActiveTask.generatedReport })
+    : persistHomeTaskReportToRepo();
   const title = document.getElementById('homeTaskReportTitle');
   const subtitle = document.getElementById('homeTaskReportSubtitle');
   const summary = document.getElementById('homeTaskReportSummary');
   const metrics = document.getElementById('homeTaskReportMetrics');
+  const routeMap = document.getElementById('homeTaskReportRouteMap');
   const timeline = document.getElementById('homeTaskReportTimeline');
   const findings = document.getElementById('homeTaskReportFindings');
   if (!modal) return;
@@ -2211,6 +2252,13 @@ async function openHomeTaskReportModal() {
       metrics.innerHTML = (payload.metrics || [])
         .map((item) => `<div class="home-task-report-metric"><span>${escapeHomeText(item.label)}</span><strong>${escapeHomeText(item.value)}</strong></div>`)
         .join('');
+    }
+    if (routeMap) {
+      const routeUrl = payload.routeMapUrl ? resolvePatrolReportUrl(payload.routeMapUrl) : '';
+      routeMap.hidden = !routeUrl;
+      routeMap.innerHTML = routeUrl
+        ? `<h4>本轮真实地图轨迹</h4><img src="${escapeHomeText(routeUrl)}" alt="巡检机器人真实地图轨迹与异常点截图" loading="lazy" style="display:block;width:100%;max-height:420px;object-fit:contain;border:1px solid rgba(120,170,220,.28);border-radius:6px;background:#f3f6f4">`
+        : '';
     }
     if (timeline) {
       timeline.innerHTML = (payload.timeline || [])
@@ -2233,6 +2281,8 @@ async function openHomeTaskReportModal() {
   void savedPromise.then((saved) => {
     if (saved?.report) {
       render(saved.report, `${report.subtitle} · 已写入 ${saved.report.url || '报告记录'}`);
+    } else {
+      if (subtitle) subtitle.textContent = `${report.subtitle} · 报告生成失败，请检查浏览器控制台和后端日志`;
     }
   });
 }
@@ -2327,7 +2377,13 @@ async function persistHomeTaskReportToRepo() {
     while (pendingHomeFindingSyncs.size) {
       await Promise.all([...pendingHomeFindingSyncs]);
     }
-    await fetch(`${API_BASE_URL}/patrol/task/sync`, {
+    let routeMapBase64 = '';
+    try {
+      routeMapBase64 = await captureHomeTaskMapSnapshot();
+    } catch (error) {
+      console.warn('[patrol-route-snapshot]', error);
+    }
+    const syncResponse = await fetch(`${API_BASE_URL}/patrol/task/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2340,10 +2396,15 @@ async function persistHomeTaskReportToRepo() {
           ? { gaugeRecords: homeActiveTask.gaugeRecords.slice() }
           : {}),
         runId: homeActiveTask.runId,
+        routePoints: homeActiveTask.routePoints.slice(),
+        ...(routeMapBase64 ? { routeMapBase64 } : {}),
         message: homeActiveTask.timelineNote,
       }),
     });
-    return await requestPatrolReportGenerate('dashboard', homeActiveTask.scene);
+    if (!syncResponse.ok) throw new Error(`TASK_SYNC_HTTP_${syncResponse.status}`);
+    const result = await requestPatrolReportGenerate('dashboard', homeActiveTask.scene);
+    homeActiveTask.generatedReport = result.report || null;
+    return result;
   } catch (error) {
     console.warn('[patrol-report-persist]', error);
     return null;
@@ -2413,6 +2474,166 @@ function compactFindingImage(rawBase64) {
   });
 }
 
+function validHomeTaskMapPoint(lng, lat) {
+  return (
+    Number.isFinite(lng) &&
+    Number.isFinite(lat) &&
+    Math.abs(lng) <= 180 &&
+    Math.abs(lat) <= 90 &&
+    !(lng === 0 && lat === 0)
+  );
+}
+
+function waitForHomeMapSnapshot(map) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      setTimeout(resolve, 120);
+    };
+    const timer = setTimeout(finish, 2500);
+    map.once?.('complete', () => {
+      clearTimeout(timer);
+      finish();
+    });
+  });
+}
+
+function drawHomeTaskMapSnapshotAnnotations(canvas, map, routePoints, anomalyPoints) {
+  const container = map.getContainer?.();
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const project = ([lng, lat]) => {
+    const pixel = map.lngLatToContainer?.([lng, lat]);
+    if (!pixel) return null;
+    const x = typeof pixel.getX === 'function' ? pixel.getX() : pixel.x;
+    const y = typeof pixel.getY === 'function' ? pixel.getY() : pixel.y;
+    return Number.isFinite(x) && Number.isFinite(y) ? [x * scaleX, y * scaleY] : null;
+  };
+
+  const projectedRoute = routePoints.map(project).filter(Boolean);
+  if (projectedRoute.length > 1) {
+    context.save();
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    context.lineWidth = Math.max(7, 7 * scaleX);
+    context.beginPath();
+    projectedRoute.forEach(([x, y], index) => {
+      if (index === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    });
+    context.stroke();
+    context.strokeStyle = '#00b9c7';
+    context.lineWidth = Math.max(3, 3.5 * scaleX);
+    context.stroke();
+    context.restore();
+
+  }
+
+  anomalyPoints.forEach((point, index) => {
+    const projected = project([point.lng, point.lat]);
+    if (!projected) return;
+    const [x, y] = projected;
+    const radius = Math.max(8, 9 * scaleX);
+    context.save();
+    context.shadowColor = 'rgba(255, 86, 52, 0.8)';
+    context.shadowBlur = Math.max(8, 8 * scaleX);
+    context.fillStyle = '#ff6038';
+    context.strokeStyle = '#fff';
+    context.lineWidth = Math.max(2, 2 * scaleX);
+    context.beginPath();
+    context.arc(x, y, radius, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.shadowBlur = 0;
+    context.fillStyle = '#fff';
+    context.font = `700 ${Math.max(10, 11 * scaleX)}px "Microsoft YaHei", sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const label = String(point.title || '').match(/([A-Z])$/)?.[1] || String(index + 1);
+    context.fillText(label, x, y + 0.5);
+    context.restore();
+  });
+
+  context.save();
+  context.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  const badgeX = 18 * scaleX;
+  const badgeY = 18 * scaleY;
+  const badgeWidth = Math.min(canvas.width - badgeX * 2, 380 * scaleX);
+  const badgeHeight = 42 * scaleY;
+  context.fillRect(badgeX, badgeY, badgeWidth, badgeHeight);
+  context.fillStyle = '#23333d';
+  context.font = `700 ${Math.max(13, 15 * scaleX)}px "Microsoft YaHei", sans-serif`;
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  context.fillText(
+    `真实地图轨迹 · ${anomalyPoints.length} 个异常点`,
+    badgeX + 14 * scaleX,
+    badgeY + badgeHeight / 2,
+  );
+  context.restore();
+}
+
+async function captureHomeTaskMapSnapshot() {
+  if (!['ev-parking', 'road-defect'].includes(homeActiveTask.scene)) return '';
+  const map = maps['leaflet-map'];
+  if (!map || typeof AMap === 'undefined') return '';
+
+  const routePoints = homeActiveTask.routePoints.filter((point) =>
+    Array.isArray(point) && validHomeTaskMapPoint(Number(point[0]), Number(point[1])),
+  ).map((point) => [Number(point[0]), Number(point[1])]);
+  const anomalyPoints = homeActiveTask.findings
+    .slice()
+    .reverse()
+    .map((item) => ({ ...item, lng: Number(item.lng), lat: Number(item.lat) }))
+    .filter((item) => validHomeTaskMapPoint(item.lng, item.lat));
+  if (!routePoints.length && !anomalyPoints.length) return '';
+
+  const currentMapMarkers = [...homeViolationMarkers, ...homeRoadDefectMarkers];
+  const fitOverlays = [rosNavSatTrackPolyline, ...currentMapMarkers].filter(Boolean);
+  if (fitOverlays.length && typeof map.setFitView === 'function') {
+    map.setFitView(fitOverlays, false, [72, 72, 72, 72], 18);
+  } else if (routePoints.length === 1) {
+    map.setZoom?.(18);
+    map.setCenter?.(routePoints[0]);
+  }
+  await waitForHomeMapSnapshot(map);
+
+  const displayOverlays = fitOverlays.filter((overlay) => typeof overlay.hide === 'function');
+  displayOverlays.forEach((overlay) => overlay.hide());
+  map.render?.();
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  try {
+    const container = map.getContainer?.();
+    const canvases = [...(container?.querySelectorAll('canvas') || [])].filter(
+      (canvas) => canvas.width > 0 && canvas.height > 0,
+    );
+    if (!canvases.length) throw new Error('MAP_CANVAS_NOT_FOUND');
+    const width = Math.max(...canvases.map((canvas) => canvas.width));
+    const height = Math.max(...canvases.map((canvas) => canvas.height));
+    const snapshot = document.createElement('canvas');
+    snapshot.width = width;
+    snapshot.height = height;
+    const context = snapshot.getContext('2d');
+    if (!context) throw new Error('SNAPSHOT_CANVAS_UNAVAILABLE');
+    context.fillStyle = '#e9ecef';
+    context.fillRect(0, 0, width, height);
+    canvases.forEach((canvas) => context.drawImage(canvas, 0, 0, width, height));
+    drawHomeTaskMapSnapshotAnnotations(snapshot, map, routePoints, anomalyPoints);
+    return snapshot.toDataURL('image/jpeg', 0.86);
+  } finally {
+    displayOverlays.forEach((overlay) => overlay.show?.());
+  }
+}
+
 function queueHomeTaskFindingSync(finding) {
   const sync = homeFindingSyncQueue.then(async () => {
     if (finding.imageBase64) {
@@ -2426,12 +2647,15 @@ function queueHomeTaskFindingSync(finding) {
   void sync.finally(() => pendingHomeFindingSyncs.delete(sync));
 }
 
-function pushHomeTaskFinding(title, text, imageBase64 = '') {
+function pushHomeTaskFinding(title, text, imageBase64 = '', position = null) {
   const finding = {
     title: String(title || '关键发现'),
     text: String(text || ''),
     at: formatTaskClock(),
     ...(imageBase64 ? { imageBase64: String(imageBase64).replace(/^data:image\/[\w.+-]+;base64,/i, '') } : {}),
+    ...(position && Number.isFinite(position.lng) && Number.isFinite(position.lat)
+      ? { lng: position.lng, lat: position.lat }
+      : {}),
   };
   homeActiveTask.findings.unshift(finding);
   if (homeActiveTask.findings.length > 20) homeActiveTask.findings = homeActiveTask.findings.slice(0, 20);
@@ -2448,6 +2672,11 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
   const nextStatus = normalizeTaskStatus(detail.controllerStatusRaw || detail.status || detail.state);
   const previousScene = homeActiveTask.scene;
   const previousStatus = homeActiveTask.status;
+  const incomingRunId =
+    detail.taskRunSerial != null && String(detail.taskRunSerial).trim() !== ''
+      ? String(detail.taskRunSerial).trim()
+      : '';
+  const isNewRun = Boolean(incomingRunId && homeActiveTask.runId && incomingRunId !== homeActiveTask.runId);
 
   if (typeof detail.rosConnected === 'boolean') {
     homeActiveTask.robotConnected = detail.rosConnected;
@@ -2462,6 +2691,18 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
     return;
   }
 
+  // A finish signal can beat the final controller_status sample. Do not let a
+  // stale RUNNING sample reopen the completed task and hide the report prompt.
+  if (
+    nextStatus === 'running' &&
+    homeActiveTask.scene === sceneKey &&
+    previousStatus === 'success' &&
+    homeActiveTask.reportPromptHandled &&
+    !isNewRun
+  ) {
+    return;
+  }
+
   if (homeActiveTask.scene && homeActiveTask.scene !== sceneKey && homeActiveTask.status === 'running') {
     return;
   }
@@ -2472,15 +2713,21 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
     detail.taskRunSerial != null && String(detail.taskRunSerial).trim() !== ''
       ? String(detail.taskRunSerial)
       : homeActiveTask.runId || '';
-  homeActiveTask.progressLabel = detail.taskProgressLabel || detail.controllerStatusZh || homeActiveTask.progressLabel;
+  homeActiveTask.progressLabel = normalizeHomeTaskDisplayText(
+    detail.taskProgressLabel || detail.controllerStatusZh,
+    homeActiveTask.progressLabel,
+  );
 
   if (nextStatus === 'running' && (previousScene !== sceneKey || previousStatus !== 'running')) {
+    resetHomeTaskMapLayers();
     homeActiveTask.startedAt = formatTaskClock();
     homeActiveTask.finishedAt = '';
     homeActiveTask.findingCount = Number(detail.violationCount) || 0;
     homeActiveTask.latestFinding = '';
     homeActiveTask.findings = [];
     homeActiveTask.gaugeRecords = [];
+    homeActiveTask.routePoints = [];
+    homeActiveTask.generatedReport = null;
     homeActiveTask.reportPromptHandled = false;
     homeActiveTask.timelineNote = `${scene.title}执行中`;
     hideHomeTaskReportPrompt();
@@ -2493,7 +2740,7 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
 
   if (nextStatus === 'failure') {
     homeActiveTask.finishedAt = homeActiveTask.finishedAt || formatTaskClock();
-    homeActiveTask.timelineNote = `${scene.title}????`;
+    homeActiveTask.timelineNote = `${scene.title}异常结束`;
   }
 
   renderHomeActiveTaskPanel();
@@ -2502,11 +2749,14 @@ function updateHomeActiveTaskFromScene(sceneKey, detail = {}) {
 function finishHomeTaskFromSignal(sceneKey, detail = {}) {
   const scene = HOME_TASK_SCENES[sceneKey];
   if (!scene) return;
-  if (homeActiveTask.scene && homeActiveTask.scene !== sceneKey) return;
   if (homeActiveTask.scene !== sceneKey) {
+    homeActiveTask.scene = sceneKey;
+    homeActiveTask.status = 'idle';
+    homeActiveTask.reportPromptHandled = false;
+    homeActiveTask.generatedReport = null;
     updateHomeActiveTaskFromScene(sceneKey, {
       controllerStatusRaw: 'RUNNING',
-      taskProgressLabel: '???',
+      taskProgressLabel: '现场执行中',
       taskRunSerial: detail.taskRunSerial,
       violationCount: Number(detail.findingCount) || 0,
     });
@@ -2520,33 +2770,34 @@ function finishHomeTaskFromSignal(sceneKey, detail = {}) {
       if (sceneKey === 'gauge') {
         const reading = record.reading ?? record.value ?? record.meter_reading ?? '--';
         return {
-          title: `?? #${record.gauge_index ?? '--'}`,
-          text: `?? ${reading}`,
+          title: `仪表 #${record.gauge_index ?? '--'}`,
+          text: `读数 ${reading}`,
           at: record.time || formatTaskClock(),
         };
       }
       const event = Array.isArray(record.plate_ocr_events) ? record.plate_ocr_events[0] : null;
       const plate = event && (event.plate_text || event.plateText);
+      const position = homeTaskEventCoordinate(record);
       return {
-        title: record.seq != null ? `?? #${record.seq}` : '????',
-        text: plate ? `?? ${plate}` : '????????',
+        title: record.seq != null ? `违停发现 #${record.seq}` : '违停发现',
+        text: plate ? `车牌 ${plate}` : '现场图像已回传',
         at: record.at ? String(record.at).slice(11, 19) : formatTaskClock(),
+        ...(position ? { lng: position.lng, lat: position.lat } : {}),
       };
     });
     const latest = homeActiveTask.findings[0];
-    if (latest) homeActiveTask.latestFinding = `${latest.title} ? ${latest.text}`;
+    if (latest) homeActiveTask.latestFinding = `${latest.title} · ${latest.text}`;
   }
 
   const findingCount = Number(detail.findingCount);
   if (Number.isFinite(findingCount)) homeActiveTask.findingCount = findingCount;
   homeActiveTask.status = 'success';
-  homeActiveTask.progressLabel = '??';
+  homeActiveTask.progressLabel = '现场执行已完成';
   homeActiveTask.finishedAt = formatTaskClock();
-  homeActiveTask.timelineNote = `${scene.title}???`;
+  homeActiveTask.timelineNote = `${scene.title}已完成`;
   renderHomeActiveTaskPanel();
   if (!homeActiveTask.reportPromptHandled) {
-    homeActiveTask.reportPromptHandled = true;
-    showHomeTaskReportPrompt();
+    homeActiveTask.reportPromptHandled = showHomeTaskReportPrompt();
   }
 }
 
@@ -2591,50 +2842,96 @@ function addHomeViolationMapMarker(gcjLng, gcjLat, detail = {}) {
   });
 }
 
+function addHomeRoadDefectMapMarker(gcjLng, gcjLat, detail = {}) {
+  const map = maps['leaflet-map'];
+  if (!map || typeof AMap === 'undefined') return;
+  if (!Number.isFinite(gcjLng) || !Number.isFinite(gcjLat)) return;
+  const seq = detail.seq != null ? String(detail.seq) : '';
+  const marker = new AMap.Marker({
+    position: [gcjLng, gcjLat],
+    content:
+      '<div style="width:18px;height:18px;background:#ffb52e;border:2px solid #fff;border-radius:3px;box-shadow:0 0 12px rgba(255,181,46,0.85)" title="道路缺陷"></div>',
+    title: seq ? `道路缺陷 #${seq}` : '道路缺陷点',
+    zIndex: 200,
+  });
+  marker.setMap(map);
+  homeRoadDefectMarkers.push(marker);
+  marker.on('click', () => {
+    const types = Array.isArray(detail.defect_types) ? detail.defect_types.filter(Boolean).join('、') : '';
+    const infoWindow = new AMap.InfoWindow({
+      offset: new AMap.Pixel(0, -24),
+      content: `<div style="padding:8px;min-width:200px"><strong>道路缺陷点</strong>${seq ? `<div style="margin-top:4px;font-size:12px">seq ${seq}</div>` : ''}${types ? `<div style="margin-top:4px;font-size:12px">${escapeHomeText(types)}</div>` : ''}</div>`,
+    });
+    infoWindow.open(map, [gcjLng, gcjLat]);
+  });
+}
+
+function homeTaskEventCoordinate(detail = {}) {
+  const lngWgs = Number(detail.robotLngWgs);
+  const latWgs = Number(detail.robotLatWgs);
+  if (
+    !Number.isFinite(lngWgs) ||
+    !Number.isFinite(latWgs) ||
+    lngWgs === 0 ||
+    latWgs === 0 ||
+    Math.abs(lngWgs) > 180 ||
+    Math.abs(latWgs) > 90
+  ) {
+    return null;
+  }
+  const [lng, lat] = wgs84ToGcj02(lngWgs, latWgs);
+  return Number.isFinite(lng) && Number.isFinite(lat) ? { lng, lat } : null;
+}
+
 function bindRobotDashboardListeners() {
   window.addEventListener('robot-dashboard-state', (event) => {
     const d = event?.detail;
     if (!d) return;
     updateHomeRobotDashboardPanel(d);
-    updateHomeActiveTaskFromScene('ev-parking', d);
+    if (isHomeTaskSceneHighlighted('ev-parking')) updateHomeActiveTaskFromScene('ev-parking', d);
   });
   window.addEventListener('road-defect-dashboard-state', (event) => {
     const d = event?.detail;
     if (!d) return;
-    updateHomeActiveTaskFromScene('road-defect', d);
+    if (isHomeTaskSceneHighlighted('road-defect')) updateHomeActiveTaskFromScene('road-defect', d);
   });
   window.addEventListener('gauge-dashboard-state', (event) => {
     const d = event?.detail;
     if (!d) return;
-    updateHomeActiveTaskFromScene('gauge', d);
+    if (isHomeTaskSceneHighlighted('gauge')) updateHomeActiveTaskFromScene('gauge', d);
+  });
+  window.addEventListener('home-task-started', (event) => {
+    const detail = event?.detail || {};
+    if (!HOME_TASK_SCENES[detail.scene]) return;
+    homeActiveTask.reportPromptHandled = false;
+    if (homeActiveTask.scene !== detail.scene) {
+      homeActiveTask.runId = '';
+      homeActiveTask.status = 'idle';
+    }
+    updateHomeActiveTaskFromScene(detail.scene, {
+      controllerStatusRaw: 'RUNNING',
+      taskProgressLabel: '执行中',
+      taskRunSerial: detail.taskRunSerial,
+    });
   });
   window.addEventListener('ev-parking-task-finished', (event) => {
     finishHomeTaskFromSignal('ev-parking', event?.detail || {});
+  });
+  window.addEventListener('road-defect-task-finished', (event) => {
+    finishHomeTaskFromSignal('road-defect', event?.detail || {});
   });
   window.addEventListener('gauge-task-finished', (event) => {
     finishHomeTaskFromSignal('gauge', event?.detail || {});
   });
   window.addEventListener('robot-violation-event', (event) => {
+    if (!isHomeTaskSceneHighlighted('ev-parking')) return;
     const d = event?.detail || {};
-    let lng;
-    let lat;
-    if (
-      Number.isFinite(d.robotLngWgs) &&
-      Number.isFinite(d.robotLatWgs) &&
-      d.robotLngWgs !== 0 &&
-      d.robotLatWgs !== 0
-    ) {
-      [lng, lat] = wgs84ToGcj02(d.robotLngWgs, d.robotLatWgs);
-    } else {
-      [lng, lat] = SCHOOL_CENTER;
-    }
-    addHomeViolationMapMarker(lng, lat, d);
+    const position = homeTaskEventCoordinate(d);
+    if (position) addHomeViolationMapMarker(position.lng, position.lat, d);
     const wrap = document.getElementById('homeRobotViolationPreview');
     const img = document.getElementById('homeRobotViolationFrame');
     const metaEl = document.getElementById('homeRobotViolationMeta');
     const b64 = d.frame_jpeg_base64;
-    const ev0 = Array.isArray(d.plate_ocr_events) ? d.plate_ocr_events[0] : null;
-    const pt = ev0 && (ev0.plate_text ?? ev0.plateText) != null ? String(ev0.plate_text ?? ev0.plateText).trim() : '';
     if (wrap && img && b64) {
       wrap.hidden = false;
       const raw = String(b64).replace(/^data:image\/\w+;base64,/, '');
@@ -2642,9 +2939,8 @@ function bindRobotDashboardListeners() {
     }
     if (metaEl) {
       metaEl.textContent = [
-        d.seq != null ? `seq ${d.seq}` : '',
         d.latency_ms != null ? `延迟 ${d.latency_ms} ms` : '',
-        pt ? `车牌 ${pt}` : '',
+        '车辆编号按本轮发现顺序生成',
       ]
         .filter(Boolean)
         .join(' · ');
@@ -2657,13 +2953,17 @@ function bindRobotDashboardListeners() {
       });
     }
     pushHomeTaskFinding(
-      d.seq != null ? `违停 #${d.seq}` : '违停发现',
-      pt ? `车牌 ${pt}` : '已回传抓拍画面',
+      `违停车辆${String.fromCharCode(65 + (homeActiveTask.findingCount % 26))}`,
+      '发现违停车辆，需人工处置。',
       d.frame_jpeg_base64 || '',
+      position,
     );
   });
   window.addEventListener('road-defect-detection-event', (event) => {
+    if (!isHomeTaskSceneHighlighted('road-defect')) return;
     const d = event?.detail || {};
+    const position = homeTaskEventCoordinate(d);
+    if (position) addHomeRoadDefectMapMarker(position.lng, position.lat, d);
     if (homeActiveTask.scene !== 'road-defect' || homeActiveTask.status === 'idle') {
       updateHomeActiveTaskFromScene('road-defect', {
         controllerStatusRaw: 'RUNNING',
@@ -2674,9 +2974,10 @@ function bindRobotDashboardListeners() {
     pushHomeTaskFinding(
       d.seq != null ? `缺陷 #${d.seq}` : '道路缺陷发现',
       Array.isArray(d.defect_types) && d.defect_types.length
-        ? d.defect_types.join('、')
-        : '已回传缺陷检测结果',
+        ? `发现${d.defect_types.join('、')}，需人工处置。`
+        : '发现道路缺陷，需人工处置。',
       d.frame_jpeg_base64 || '',
+      position,
     );
   });
 }
@@ -2736,6 +3037,7 @@ function bindHomeGaugeFeedListener() {
     const detail = event?.detail || {};
     const records = Array.isArray(detail.records) ? detail.records : detail.record ? [detail.record] : [];
     renderHomeGaugeFeed(records);
+    if (!isHomeTaskSceneHighlighted('gauge')) return;
     const latest = records[0];
     if (!latest) return;
     if (homeActiveTask.scene !== 'gauge' || homeActiveTask.status === 'idle') {

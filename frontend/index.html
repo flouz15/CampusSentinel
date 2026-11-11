@@ -619,11 +619,11 @@
                   <span id="stageDetectionModelValue">--</span>
                 </div>
                 <div class="stage-detail-kv">
-                  <label>???</label>
+                  <label>车牌号</label>
                   <span id="stageDetectionPlateValue">--</span>
                 </div>
                 <div class="stage-detail-kv">
-                  <label>????</label>
+                  <label>车牌置信度</label>
                   <span id="stageDetectionPlateConfidenceValue">--</span>
                 </div>
               </div>
@@ -640,7 +640,7 @@
               <div class="stage-detection-actions">
                 <a id="stageDetectionLink" class="stage-detail-link" href="#">打开检测记录</a>
                 <a id="stageEvidenceLink" class="stage-detail-link" href="#">查看原始证据</a>
-                <button id="stageCopyPlateBtn" type="button" class="stage-detail-link" disabled>?????</button>
+                <button id="stageCopyPlateBtn" type="button" class="stage-detail-link" disabled>复制车牌号</button>
               </div>
             </div>
           </div>
@@ -777,6 +777,7 @@
         <div class="stage-action-body home-task-report-body">
           <div class="home-task-report-summary" id="homeTaskReportSummary"></div>
           <div class="home-task-report-grid" id="homeTaskReportMetrics"></div>
+          <div id="homeTaskReportRouteMap" hidden></div>
           <div class="home-task-report-section">
             <h4>执行时间轴</h4>
             <div id="homeTaskReportTimeline" class="home-task-report-timeline"></div>
@@ -821,11 +822,13 @@
               } else {
                 if (map) delete map.dataset.mapSdkFailed;
               }
-              loadScript('js/dashboard-app.js?v=map-resize-20261102', function () {
+              loadScript('js/dashboard-app.js?v=direct-action-20261111-1', function () {
                 loadScript('https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js', function () {
-                  loadScript('js/ros-patrol.js');
-                  loadScript('js/ros-road-defect.js');
-                  loadScript('js/ros-gauge.js');
+                  loadScript('js/ros-diagnostics.js?v=ros-log-20261111-2', function () {
+                    loadScript('js/ros-patrol.js?v=real-map-snapshot-20261111-1');
+                    loadScript('js/ros-road-defect.js?v=real-map-snapshot-20261111-1');
+                    loadScript('js/ros-gauge.js?v=ev-finish-20261111');
+                  });
                 });
               });
             }

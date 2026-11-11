@@ -259,7 +259,7 @@
   }
 
   function finishGaugeSession(message) {
-    if (!sessionOpen || taskFinishedHandled) return;
+    if (taskFinishedHandled) return;
     sessionOpen = false;
     taskFinishedHandled = true;
     const payload = message == null ? '' : String(message).trim();
@@ -286,6 +286,15 @@
   function onTaskFinished(msg) {
     const expected = String(topics().gaugeTaskFinishedMessage || 'gauge_patrol').trim();
     const payload = msg && msg.data != null ? String(msg.data).trim() : '';
+    global.logRosbridgeDiagnostic?.({
+      event: 'message_received',
+      client: 'gauge',
+      topic: taskFinishedTopicName(),
+      messageType: topics().taskFinishedMessageType || topics().gaugeTaskFinishedMessageType || 'std_msgs/String',
+      data: payload,
+      expected,
+      matched: !expected || payload === expected,
+    });
     if (expected && payload !== expected) return;
     finishGaugeSession(payload);
   }
@@ -327,6 +336,13 @@
       t.taskFinishedMessageType || t.gaugeTaskFinishedMessageType || 'std_msgs/String',
       onTaskFinished
     );
+    global.logRosbridgeDiagnostic?.({
+      event: 'subscribed',
+      client: 'gauge',
+      topic: taskFinishedTopicName(),
+      messageType: t.taskFinishedMessageType || t.gaugeTaskFinishedMessageType || 'std_msgs/String',
+      expected: String(t.gaugeTaskFinishedMessage || 'gauge_patrol').trim(),
+    });
   }
 
   function publishTwist() {
@@ -394,6 +410,13 @@
           method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, apiHeaders()), body: '{}'
         }).then(function (r) { return r.json(); }).then(function (j) {
           const ok = !!j.success;
+          if (ok) {
+            global.dispatchEvent(
+              new CustomEvent('home-task-started', {
+                detail: { scene: 'gauge', taskRunSerial: j.taskRunSerial || '' },
+              }),
+            );
+          }
           if (hint) { hint.classList.add(ok ? 'is-ok' : 'is-error'); hint.textContent = j.message || (ok ? '任务已启动' : '启动失败'); }
           addBroadcast(j.message || (ok ? '仪表巡检任务已启动' : '任务启动失败'), ok ? '执行中' : '启动失败');
           try {

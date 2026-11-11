@@ -461,9 +461,18 @@
     return String(topics().roadDefectDetection || '').trim();
   }
 
+  function taskFinishedTopicName() {
+    return String(topics().taskFinished || '/bt_task_manager/task_finished').trim();
+  }
+
+  function roadDefectTaskFinishedMessage() {
+    return String(topics().roadDefectTaskFinishedMessage || 'road_patrol').trim();
+  }
+
   function needsRosDashboardTopics() {
     return (
       !!controllerStatusTopicName() ||
+      !!taskFinishedTopicName() ||
       !!roadDefectHasViolationTopicName() ||
       !!roadDefectDetectionTopicName()
     );
@@ -550,6 +559,32 @@
     publishRobotDashboardState();
   }
 
+  function onRoadDefectTaskFinished(msg) {
+    const expected = roadDefectTaskFinishedMessage();
+    const payload = msg && msg.data != null ? String(msg.data).trim() : '';
+    global.logRosbridgeDiagnostic?.({
+      event: 'message_received',
+      client: 'road-defect',
+      topic: taskFinishedTopicName(),
+      messageType: topics().taskFinishedMessageType || 'std_msgs/String',
+      data: payload,
+      expected,
+      matched: !expected || payload === expected,
+    });
+    if (expected && payload !== expected) return;
+    global.dispatchEvent(
+      new CustomEvent('road-defect-task-finished', {
+        detail: {
+          message: payload,
+          findingCount: violationCountSession,
+          taskRunSerial: taskRunSerial,
+          finishedAt: new Date().toISOString(),
+        },
+      }),
+    );
+    publishRobotDashboardState();
+  }
+
   function subscribeRobotDashboardTopics() {
     if (!ros || typeof global.ROSLIB === 'undefined') return;
     if (subs.some(function (s) {
@@ -625,6 +660,25 @@
         publishRobotDashboardState();
       });
       subs.push(subS);
+    }
+    const finishedTopic = taskFinishedTopicName();
+    if (finishedTopic) {
+      const subFinished = new global.ROSLIB.Topic({
+        ros: ros,
+        name: finishedTopic,
+        messageType: t.taskFinishedMessageType || 'std_msgs/String',
+        latch: t.taskFinishedLatch !== false,
+      });
+      subFinished.__kind = 'dashboard';
+      subFinished.subscribe(onRoadDefectTaskFinished);
+      subs.push(subFinished);
+      global.logRosbridgeDiagnostic?.({
+        event: 'subscribed',
+        client: 'road-defect',
+        topic: finishedTopic,
+        messageType: t.taskFinishedMessageType || 'std_msgs/String',
+        expected: roadDefectTaskFinishedMessage(),
+      });
     }
     if (!ctopic) {
       publishRobotDashboardState();
@@ -1359,9 +1413,16 @@
         })
         .then(function (pack) {
           btn.disabled = false;
+          const j = pack.j || {};
+          if (j.success) {
+            global.dispatchEvent(
+              new CustomEvent('home-task-started', {
+                detail: { scene: 'road-defect', taskRunSerial: j.taskRunSerial || '' },
+              }),
+            );
+          }
           if (!hint) return;
           hint.hidden = false;
-          const j = pack.j || {};
           if (pack.status === 401 || j.error === 'AUTH_REQUIRED') {
             hint.classList.add('is-error');
             hint.classList.remove('is-ok');

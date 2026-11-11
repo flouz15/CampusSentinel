@@ -14,7 +14,36 @@ from typing import Any
 from django.conf import settings as django_settings
 from django.utils import timezone
 
-from .patrol_task_control import TASK_SCENES, get_task_state, resolve_task_scene
+from .patrol_task_control import (
+    TASK_SCENES,
+    get_task_state,
+    normalize_progress_label,
+    normalize_task_text,
+    resolve_task_scene,
+)
+
+
+def _normalize_report_placeholders(value: Any) -> Any:
+    """Recursively replace unknown-only strings before a report is persisted."""
+    if isinstance(value, dict):
+        return {key: _normalize_report_placeholders(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_report_placeholders(item) for item in value]
+    if isinstance(value, str):
+        if not value.strip():
+            return value
+        return normalize_task_text(value, "--")
+    return value
+
+
+def _report_coordinates(item: dict[str, Any]) -> dict[str, float]:
+    try:
+        lng, lat = float(item.get("lng")), float(item.get("lat"))
+    except (TypeError, ValueError):
+        return {}
+    if not (-180 <= lng <= 180 and -90 <= lat <= 90) or (lng == 0 and lat == 0):
+        return {}
+    return {"lng": lng, "lat": lat}
 
 
 def _gauge_summary(records: list[dict[str, Any]]) -> str:
@@ -124,44 +153,85 @@ def _save_finding_images(findings: list[dict[str, Any]], run_id: str, scene_key:
     return saved
 
 
-def _finding_summary(scene_title: str, findings: list[dict[str, Any]]) -> str:
-    lines = [
-        f"{item.get('title') or '关键发现'}：{item.get('text') or '未提供文字描述'}"
-        for item in findings
-    ]
-    if not lines:
-        lines = ["本轮未收到检测发现。"]
-    fallback = "；".join(lines) + "。"
+def _save_route_snapshot(raw_image: str, run_id: str, scene_key: str) -> str:
+    """Persist the browser-captured real-map image without redrawing a fake map."""
+    raw = str(raw_image or "").strip()
+    match = re.match(r"^data:(image/(?:jpeg|png|webp));base64,", raw, re.I)
+    if not match or len(raw) > 16 * 1024 * 1024:
+        return ""
+    mime = match.group(1).lower()
+    encoded = raw[match.end():]
     try:
-        from .views.common import DEEPSEEK_API_KEY, DEEPSEEK_COMPAT_BASE_URL, DEEPSEEK_MODEL, DEEPSEEK_TIMEOUT_SECONDS
-        import requests
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return ""
+    if not image_bytes or len(image_bytes) > 12 * 1024 * 1024:
+        return ""
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        suffix = "png"
+    elif image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
+        suffix = "webp"
+    elif image_bytes.startswith(b"\xff\xd8\xff"):
+        suffix = "jpg"
+    else:
+        return ""
+    image_root = ensure_report_root() / "patrol-images"
+    image_root.mkdir(parents=True, exist_ok=True)
+    safe_run = re.sub(r"[^0-9A-Za-z_-]", "-", run_id or "task")[:48]
+    image_name = f"{_safe_slug(scene_key)}-{safe_run}-route.{suffix}"
+    (image_root / image_name).write_bytes(image_bytes)
+    return f"/report/patrol-images/{image_name}"
 
-        if not DEEPSEEK_API_KEY:
-            return fallback + "DeepSeek 未配置，以上为原始巡检结果摘要。"
-        response = requests.post(
-            f"{DEEPSEEK_COMPAT_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"},
-            json={
-                "model": DEEPSEEK_MODEL,
-                "temperature": 0.2,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": f"你是{scene_title}报告撰写助手。只根据提供的巡检发现，用简体中文写一段简洁、客观的总结和处置建议；不得编造地点、数量、严重程度、原因或未提供的事实。数据不足时明确建议人工复核。",
-                    },
-                    {"role": "user", "content": "请总结本轮巡检发现：\n" + "\n".join(lines)},
-                ],
-            },
-            timeout=DEEPSEEK_TIMEOUT_SECONDS,
+
+def _finding_summary(scene_title: str, findings: list[dict[str, Any]]) -> str:
+    if not findings:
+        return f"本轮{scene_title}未发现需要处置的问题。"
+    if "违停" in scene_title:
+        labels = "、".join(str(item.get("title") or "违停车辆") for item in findings)
+        return f"本轮{scene_title}发现{len(findings)}处违停（{labels}），需人工处置。"
+
+    finding_text = " ".join(str(item.get("text") or "") for item in findings)
+    defect_types = [
+        defect_type
+        for defect_type in ("裂缝", "坑槽", "网裂", "破损")
+        if defect_type in finding_text
+    ]
+    labels = "、".join(str(item.get("title") or "道路缺陷") for item in findings)
+    details = "；".join(
+        part
+        for part in (
+            f"类型：{'、'.join(defect_types)}" if defect_types else "",
+            labels,
         )
-        response.raise_for_status()
-        choices = response.json().get("choices") or []
-        content = (choices[0].get("message") or {}).get("content") if choices else ""
-        if isinstance(content, str) and content.strip():
-            return content.strip()
-    except Exception:
-        pass
-    return fallback + "DeepSeek 总结暂不可用，请结合逐项发现和抓拍图人工复核。"
+        if part
+    )
+    return f"本轮{scene_title}发现{len(findings)}处道路缺陷（{details}），需人工处置。"
+
+
+def _apply_scene_report_tone(scene_key: str, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized = [dict(item) for item in findings]
+    if scene_key == "ev-parking":
+        for index, finding in enumerate(normalized):
+            finding["title"] = f"违停车辆{chr(65 + index % 26)}"
+            finding["text"] = "发现违停车辆，需人工处置。"
+        return normalized
+    if scene_key == "road-defect":
+        for finding in normalized:
+            raw = str(finding.get("text") or "").strip()
+            raw = re.sub(r"^(发现|检测到)", "", raw).strip()
+            raw = re.sub(
+                r"[，,；;。]?\s*(需人工处置|建议.*|疑似.*|待人工复核.*|暂可观察.*)。?$",
+                "",
+                raw,
+            ).strip(" ，,；;。")
+            if not raw or raw == "已回传缺陷检测结果":
+                finding["text"] = "发现道路缺陷，需人工处置。"
+            elif "发现" in raw:
+                finding["text"] = f"{raw}，需人工处置。"
+            else:
+                finding["text"] = f"发现{raw}，需人工处置。"
+        return normalized
+    return normalized
 
 
 def report_root() -> Path:
@@ -203,12 +273,12 @@ def _sample_payload(scene_key: str) -> dict[str, Any]:
         return {
             **common,
             "title": "电动车违停巡检示例报告",
-            "summary": "示例报告：本轮电动车违停巡检覆盖教学楼与宿舍区主干道，共回传 3 处疑似违停点，建议安保复核后闭环。",
+            "summary": "本轮电动车违停巡检发现3处违停，均需人工处置。",
             "metrics": [
                 {"label": "巡检场景", "value": scene["title"]},
                 {"label": "发现数量", "value": "3"},
                 {"label": "执行时段", "value": "08:10 - 08:42"},
-                {"label": "闭环建议", "value": "现场复核"},
+                {"label": "处置要求", "value": "人工处置"},
             ],
             "timeline": [
                 {"title": "任务启动", "text": "08:10 启动电动车违停巡检"},
@@ -217,16 +287,16 @@ def _sample_payload(scene_key: str) -> dict[str, Any]:
                 {"title": "任务完成", "text": "08:42 任务正常结束"},
             ],
             "findings": [
-                {"title": "违停 #1", "text": "图书馆东侧非机动车道，疑似电动车占道"},
-                {"title": "违停 #2", "text": "2 号宿舍楼下消防通道口，车牌 OCR 待复核"},
-                {"title": "违停 #3", "text": "食堂西侧人行道，建议安保现场确认"},
+                {"title": "违停车辆A", "text": "发现违停车辆，需人工处置。"},
+                {"title": "违停车辆B", "text": "发现违停车辆，需人工处置。"},
+                {"title": "违停车辆C", "text": "发现违停车辆，需人工处置。"},
             ],
         }
     if scene_key == "road-defect":
         return {
             **common,
             "title": "道路缺陷巡检示例报告",
-            "summary": "示例报告：本轮道路缺陷巡检覆盖校园主干环路，识别到裂缝与坑槽共 2 类问题，建议纳入设施维修计划。",
+            "summary": "本轮道路缺陷巡检发现4处道路缺陷（裂缝、坑槽），均需人工处置。",
             "metrics": [
                 {"label": "巡检场景", "value": scene["title"]},
                 {"label": "发现数量", "value": "4"},
@@ -240,10 +310,10 @@ def _sample_payload(scene_key: str) -> dict[str, Any]:
                 {"title": "任务完成", "text": "09:40 任务正常结束"},
             ],
             "findings": [
-                {"title": "缺陷 #1", "text": "南门内侧慢车道纵向裂缝，建议跟踪"},
-                {"title": "缺陷 #2", "text": "实验楼路口坑槽，建议优先修补"},
-                {"title": "缺陷 #3", "text": "体育馆旁人行道网裂，建议纳入周检修"},
-                {"title": "缺陷 #4", "text": "停车场入口轻微破损，暂可观察"},
+                {"title": "缺陷 #1", "text": "南门内侧慢车道发现纵向裂缝，需人工处置。"},
+                {"title": "缺陷 #2", "text": "实验楼路口发现坑槽，需人工处置。"},
+                {"title": "缺陷 #3", "text": "体育馆旁人行道发现网裂，需人工处置。"},
+                {"title": "缺陷 #4", "text": "停车场入口发现破损，需人工处置。"},
             ],
         }
     return {
@@ -294,6 +364,12 @@ def render_report_html(payload: dict[str, Any]) -> str:
             f'<span>{html.escape(str(item.get("text", "")))}</span>{image}</li>'
         )
     findings_html = "".join(finding_items)
+    route_map_html = ""
+    if payload.get("routeMapUrl"):
+        route_map_html = (
+            "<h2>本轮真实地图轨迹</h2>"
+            f'<img class="route-map" src="{html.escape(str(payload["routeMapUrl"]), quote=True)}" alt="巡检机器人真实地图轨迹与异常点截图" loading="lazy">'
+        )
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -387,6 +463,7 @@ def render_report_html(payload: dict[str, Any]) -> str:
       color: var(--muted);
     }}
     .finding-image {{ display: block; width: min(100%, 520px); max-height: 360px; object-fit: contain; object-position: left center; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: #03080d; }}
+    .route-map {{ display:block; width:100%; max-height:620px; object-fit:contain; margin-top:12px; border:1px solid var(--line); border-radius:6px; background:#f3f6f4; }}
   </style>
 </head>
 <body>
@@ -396,6 +473,7 @@ def render_report_html(payload: dict[str, Any]) -> str:
     <div class="meta">场景：{html.escape(str(payload.get('sceneTitle') or '--'))} · 任务号：{html.escape(str(payload.get('runId') or '--'))} · 生成时间：{html.escape(str(payload.get('generatedAt') or '--'))}</div>
     <p class="summary">{html.escape(str(payload.get('summary') or ''))}</p>
     <div class="metrics">{metric_html}</div>
+    {route_map_html}
     <h2>执行时间线</h2>
     <ul>{timeline_html or '<li><strong>暂无时间线</strong><span>本轮未记录执行节点。</span></li>'}</ul>
     <h2>关键发现</h2>
@@ -417,7 +495,19 @@ def write_report_files(payload: dict[str, Any], *, filename_stem: str | None = N
     html_path = root / html_name
     json_path = root / json_name
 
-    payload = dict(payload)
+    payload = _normalize_report_placeholders(dict(payload))
+    payload.pop("routePoints", None)
+    route_map_base64 = payload.pop("routeMapBase64", "")
+    payload.pop("routeMapUrl", None)
+    route_map_url = _save_route_snapshot(
+        route_map_base64,
+        str(payload.get("runId") or stem),
+        scene,
+    )
+    if route_map_url:
+        payload["routeMapUrl"] = route_map_url
+    if scene in {"ev-parking", "road-defect"}:
+        payload["findings"] = _apply_scene_report_tone(scene, payload.get("findings") or [])
     payload.setdefault("generatedAt", timezone.localtime().strftime("%Y-%m-%d %H:%M:%S"))
     payload["filename"] = html_name
     payload["jsonFilename"] = json_name
@@ -467,11 +557,21 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
             str(state.get("runId") or "task"),
             scene["key"],
         )
+        findings = _apply_scene_report_tone(scene["key"], findings)
+    if scene["key"] == "ev-parking":
+        latest_finding = (
+            f"{findings[0].get('title')}：{findings[0].get('text')}"
+            if findings
+            else "本轮未发现违停车辆"
+        )
+        state = {**state, "latestFinding": latest_finding}
+
     duration = " -- "
     if state.get("startedAt") and state.get("finishedAt"):
         duration = f"{state['startedAt']} 至 {state['finishedAt']}"
     elif state.get("startedAt"):
         duration = str(state["startedAt"])
+    progress_text = normalize_progress_label(state.get("progressLabel"), status)
 
     payload = {
         "scene": scene["key"],
@@ -482,6 +582,8 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         "runId": state.get("runId") or "",
         "generatedAt": timezone.localtime().strftime("%Y-%m-%d %H:%M:%S"),
         "source": source,
+        "routePoints": state.get("routePoints") or [],
+        "routeMapBase64": state.get("routeMapBase64") or "",
         "metrics": [
             {"label": "任务场景", "value": scene["title"]},
             {"label": "发现数量", "value": str(int(state.get("findingCount") or 0))},
@@ -490,7 +592,7 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
         ],
         "timeline": [
             {"title": "任务启动", "text": f"启动于 {state.get('startedAt')}" if state.get("startedAt") else "已启动"},
-            {"title": "现场执行", "text": state.get("progressLabel") or "已执行"},
+            {"title": "现场执行", "text": progress_text},
             {
                 "title": "结果回传",
                 "text": (
@@ -509,6 +611,7 @@ def build_report_from_task(task: dict[str, Any] | None = None, *, source: str = 
                 "title": item.get("title") or "关键发现",
                 "text": item.get("text") or "",
                 **({"imageUrl": item["imageUrl"]} if item.get("imageUrl") else {}),
+                **_report_coordinates(item),
             }
             for item in findings
         ]

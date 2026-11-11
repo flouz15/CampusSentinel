@@ -35,6 +35,8 @@ TASK_SCENES: dict[str, dict[str, str]] = {
 }
 
 _LOCK = threading.RLock()
+_UNKNOWN_PLACEHOLDER_RE = re.compile(r"^[\s?？\-—–]+$")
+_UNKNOWN_TEXT_VALUES = {"n/a", "none", "null", "undefined", "nan"}
 _TASK_STATE: dict[str, Any] = {
     "scene": "",
     "status": "idle",
@@ -47,6 +49,8 @@ _TASK_STATE: dict[str, Any] = {
     "timelineNote": "当前无活跃任务",
     "findings": [],
     "gaugeRecords": [],
+    "routePoints": [],
+    "routeMapBase64": "",
     "message": "",
     "updatedAt": "",
 }
@@ -54,6 +58,50 @@ _TASK_STATE: dict[str, Any] = {
 
 def _now_text() -> str:
     return timezone.localtime().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def normalize_task_text(value: Any, fallback: str = "--") -> str:
+    """Return display-safe task text; unknown placeholders use a stable fallback."""
+    text = "" if value is None else str(value).strip()
+    if (
+        not text
+        or _UNKNOWN_PLACEHOLDER_RE.fullmatch(text)
+        or text.lower() in _UNKNOWN_TEXT_VALUES
+    ):
+        return fallback
+    return text
+
+
+def normalize_progress_label(value: Any, status: str = "") -> str:
+    label = normalize_task_text(value, "")
+    if label:
+        return label
+    return {
+        "success": "现场执行已完成",
+        "failure": "现场执行异常结束",
+        "running": "执行进度未回传",
+    }.get(str(status or "").strip().lower(), "执行进度未回传")
+
+
+def normalize_route_map_image(value: Any) -> str:
+    """Only retain an inline raster image captured from the real map."""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return ""
+    match = re.match(r"^data:image/(jpeg|png|webp);base64,", text, re.I)
+    if not match or len(text) > 16 * 1024 * 1024:
+        return ""
+    return f"data:image/{match.group(1).lower()};base64,{text[match.end():]}"
+
+
+def _finding_coordinate(lng_value: Any, lat_value: Any) -> tuple[float, float] | None:
+    try:
+        lng, lat = float(lng_value), float(lat_value)
+    except (TypeError, ValueError):
+        return None
+    if not (-180 <= lng <= 180 and -90 <= lat <= 90) or (lng == 0 and lat == 0):
+        return None
+    return lng, lat
 
 
 def list_task_scenes() -> list[dict[str, str]]:
@@ -115,6 +163,8 @@ def update_task_status(
     latest_finding: str | None = None,
     finding: dict[str, Any] | None = None,
     gauge_records: list[dict[str, Any]] | None = None,
+    route_points: list[list[float]] | None = None,
+    route_map_base64: str | None = None,
     message: str | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
@@ -133,28 +183,46 @@ def update_task_status(
             if normalized in {"success", "failure"}:
                 payload["finishedAt"] = _now_text()
     if progress_label is not None:
-        payload["progressLabel"] = str(progress_label)
+        payload["progressLabel"] = normalize_progress_label(progress_label, payload.get("status", ""))
     if finding_count is not None:
         payload["findingCount"] = max(0, int(finding_count))
     if latest_finding is not None:
-        payload["latestFinding"] = str(latest_finding)
+        latest_text = normalize_task_text(latest_finding, "")
+        payload["latestFinding"] = latest_text or ""
     if gauge_records is not None:
         payload["gaugeRecords"] = [dict(item) for item in gauge_records if isinstance(item, dict)]
+    if route_points is not None:
+        points = []
+        for point in route_points[-500:]:
+            if not isinstance(point, (list, tuple)) or len(point) < 2:
+                continue
+            try:
+                lng, lat = float(point[0]), float(point[1])
+            except (TypeError, ValueError):
+                continue
+            if -180 <= lng <= 180 and -90 <= lat <= 90:
+                points.append([lng, lat])
+        payload["routePoints"] = points
+    if route_map_base64 is not None:
+        payload["routeMapBase64"] = normalize_route_map_image(route_map_base64)
     if message is not None:
-        payload["message"] = str(message)
+        payload["message"] = normalize_task_text(message, "任务状态详情未回传")
     if run_id is not None:
         payload["runId"] = str(run_id)
 
     with _LOCK:
         if finding:
             item = {
-                "title": str(finding.get("title") or "关键发现"),
-                "text": str(finding.get("text") or ""),
-                "at": str(finding.get("at") or _now_text()),
+                "title": normalize_task_text(finding.get("title"), "关键发现"),
+                "text": normalize_task_text(finding.get("text"), "详情未回传"),
+                "at": normalize_task_text(finding.get("at"), _now_text()),
             }
             image_base64 = str(finding.get("imageBase64") or "").strip()
             if image_base64 and len(image_base64) <= 16 * 1024 * 1024:
                 item["imageBase64"] = image_base64
+            coordinate = _finding_coordinate(finding.get("lng"), finding.get("lat"))
+            if coordinate:
+                item["lng"], item["lat"] = coordinate
             findings = [item, *[dict(row) for row in _TASK_STATE.get("findings") or []]]
             payload["findings"] = findings[:20]
             payload["findingCount"] = max(int(_TASK_STATE.get("findingCount") or 0) + 1, len(findings))
@@ -219,12 +287,16 @@ def start_task(scene_key: str, *, dry_run: bool = False) -> dict[str, Any]:
         progress_label="执行中",
         finding_count=0,
         latest_finding="",
+        route_points=[],
+        route_map_base64="",
         message=str(ssh_result.get("message") or f"已启动{scene['title']}"),
         run_id=run_id,
     )
     with _LOCK:
         _TASK_STATE["findings"] = []
         _TASK_STATE["gaugeRecords"] = []
+        _TASK_STATE["routePoints"] = []
+        _TASK_STATE["routeMapBase64"] = ""
         _TASK_STATE["timelineNote"] = f"{scene['title']}执行中"
         task = get_task_state()
 

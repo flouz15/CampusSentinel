@@ -90,20 +90,23 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .finding-image { display: block; width: min(100%, 520px); max-height: 360px; object-fit: contain; object-position: left center; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: #03080d; }
+    .route-map { display:block; width:100%; max-height:620px; object-fit:contain; margin-top:12px; border:1px solid var(--line); border-radius:6px; background:#f3f6f4; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="eyebrow">Campus Patrol Report</div>
     <h1>道路缺陷巡检示例报告</h1>
-    <div class="meta">场景：道路缺陷巡检 · 任务号：SAMPLE-ROAD-DEFECT · 生成时间：2026-10-22 11:37:27</div>
+    <div class="meta">场景：道路缺陷巡检 · 任务号：SAMPLE-ROAD-DEFECT · 生成时间：2026-11-11 11:58:20</div>
     <p class="summary">示例报告：本轮道路缺陷巡检覆盖校园主干环路，识别到裂缝与坑槽共 2 类问题，建议纳入设施维修计划。</p>
     <div class="metrics"><div class='metric'><span>巡检场景</span><strong>道路缺陷巡检</strong></div><div class='metric'><span>发现数量</span><strong>4</strong></div><div class='metric'><span>执行时段</span><strong>09:05 - 09:40</strong></div><div class='metric'><span>风险等级</span><strong>中</strong></div></div>
+    <h2>本轮真实地图轨迹</h2><img class="route-map" src="/report/patrol-images/road-defect-SAMPLE-ROAD-DEFECT-route.jpg" alt="巡检机器人真实地图轨迹与异常点截图" loading="lazy">
     <h2>执行时间线</h2>
     <ul><li><strong>任务启动</strong><span>09:05 启动道路缺陷巡检</span></li><li><strong>现场执行</strong><span>09:16 完成南门至实验楼路段</span></li><li><strong>结果回传</strong><span>09:33 回传裂缝/坑槽检测结果</span></li><li><strong>任务完成</strong><span>09:40 任务正常结束</span></li></ul>
     <h2>关键发现</h2>
     <ul><li><strong>缺陷 #1</strong><span>南门内侧慢车道纵向裂缝，建议跟踪</span></li><li><strong>缺陷 #2</strong><span>实验楼路口坑槽，建议优先修补</span></li><li><strong>缺陷 #3</strong><span>体育馆旁人行道网裂，建议纳入周检修</span></li><li><strong>缺陷 #4</strong><span>停车场入口轻微破损，暂可观察</span></li></ul>
-    <div class="footer">文件由校园智能巡检助手自动生成，可从首页智能巡检助手下方的「巡检报告」入口访问历史报告。</div>
+    <div class="footer">文件由校园智能巡检助手自动生成，可从首页智能巡检助手下方的「巡检报告」入口打开报告记录页。</div>
   </div>
 </body>
 </html>

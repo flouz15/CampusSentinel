@@ -73,6 +73,7 @@
     "taskFinishedMessageType": "std_msgs/String",
     "taskFinishedLatch": true,
     "evParkingTaskFinishedMessage": "ebike_voilation_patrol",
+    "roadDefectTaskFinishedMessage": "road_patrol",
     "gaugeTaskFinishedMessage": "gauge_patrol"
   },
 

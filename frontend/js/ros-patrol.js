@@ -507,14 +507,16 @@
 
   function tickControllerTaskSerial() {
     const u = String(controllerStatusRawLatest || '').trim().toUpperCase();
-    if (u === 'RUNNING' && prevControllerForTaskSerial !== 'RUNNING') {
+    const started = u === 'RUNNING' && prevControllerForTaskSerial !== 'RUNNING';
+    if (started) {
       taskRunSerial += 1;
     }
     prevControllerForTaskSerial = u;
+    return started;
   }
 
   function patrolTaskProgressLabel() {
-    if (violationTaskFinishedHandled) return '??';
+    if (violationTaskFinishedHandled) return '现场执行已完成';
     return taskProgressLabelFromStatus(controllerStatusRawLatest);
   }
 
@@ -536,7 +538,13 @@
   }
 
   function publishRobotDashboardState() {
-    const u = String(controllerStatusRawLatest || '').trim().toUpperCase();
+    // Once task_finished has arrived, expose a terminal state immediately.
+    // The controller status sampler may still contain the previous RUNNING
+    // value for one or more frames, which must not revive the completed task.
+    const effectiveControllerStatus = violationTaskFinishedHandled
+      ? 'SUCCESS'
+      : String(controllerStatusRawLatest || '').trim();
+    const u = effectiveControllerStatus.toUpperCase();
     const rosOk = isRosOpen();
     setPatrolRosTaskFields();
     try {
@@ -544,7 +552,7 @@
         new CustomEvent('robot-dashboard-state', {
           detail: {
             rosConnected: rosOk,
-            controllerStatusRaw: String(controllerStatusRawLatest || '').trim(),
+            controllerStatusRaw: effectiveControllerStatus,
             controllerStatusZh: translateBehaviorTreeStatus(u),
             taskRunSerial: taskRunSerial,
             violationCount: violationCountSession,
@@ -558,11 +566,7 @@
   }
 
   function onControllerSampleTimer() {
-    tickControllerTaskSerial();
-    const u = String(controllerStatusRawLatest || '').trim().toUpperCase();
-    if (u === 'RUNNING' && !violationTaskFinishedHandled) {
-      beginViolationSession();
-    }
+    if (tickControllerTaskSerial()) beginViolationSession();
     publishRobotDashboardState();
   }
 
@@ -575,7 +579,6 @@
   }
 
   function finishViolationSession(message) {
-    if (!violationSessionOpen || violationTaskFinishedHandled) return;
     violationSessionOpen = false;
     violationTaskFinishedHandled = true;
     const payload = message == null ? '' : String(message).trim();
@@ -598,6 +601,15 @@
   function onEvParkingTaskFinished(msg) {
     const expected = evParkingTaskFinishedMessage();
     const payload = msg && msg.data != null ? String(msg.data).trim() : '';
+    global.logRosbridgeDiagnostic?.({
+      event: 'message_received',
+      client: 'ev-parking',
+      topic: taskFinishedTopicName(),
+      messageType: topics().taskFinishedMessageType || topics().gaugeTaskFinishedMessageType || 'std_msgs/String',
+      data: payload,
+      expected,
+      matched: !expected || payload === expected,
+    });
     if (expected && payload !== expected) return;
     finishViolationSession(payload);
   }
@@ -700,6 +712,13 @@
       subFinished.__kind = 'dashboard';
       subFinished.subscribe(onEvParkingTaskFinished);
       subs.push(subFinished);
+      global.logRosbridgeDiagnostic?.({
+        event: 'subscribed',
+        client: 'ev-parking',
+        topic: finishedTopic,
+        messageType: t.taskFinishedMessageType || t.gaugeTaskFinishedMessageType || 'std_msgs/String',
+        expected: evParkingTaskFinishedMessage(),
+      });
     }
     if (!ctopic) {
       publishRobotDashboardState();
@@ -1435,9 +1454,16 @@
         })
         .then(function (pack) {
           btn.disabled = false;
+          const j = pack.j || {};
+          if (j.success) {
+            global.dispatchEvent(
+              new CustomEvent('home-task-started', {
+                detail: { scene: 'ev-parking', taskRunSerial: j.taskRunSerial || '' },
+              }),
+            );
+          }
           if (!hint) return;
           hint.hidden = false;
-          const j = pack.j || {};
           if (pack.status === 401 || j.error === 'AUTH_REQUIRED') {
             hint.classList.add('is-error');
             hint.classList.remove('is-ok');

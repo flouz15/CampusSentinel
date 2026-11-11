@@ -2,7 +2,7 @@
   "scene": "ev-parking",
   "sceneTitle": "电动车违停巡检",
   "status": "success",
-  "generatedAt": "2026-10-22 11:37:27",
+  "generatedAt": "2026-11-11 11:56:30",
   "source": "sample",
   "runId": "SAMPLE-EV-PARKING",
   "title": "电动车违停巡检示例报告",
@@ -45,18 +45,45 @@
   ],
   "findings": [
     {
-      "title": "违停 #1",
-      "text": "图书馆东侧非机动车道，疑似电动车占道"
+      "title": "违停车辆A",
+      "text": "检测到疑似违停车辆，建议现场核查。"
     },
     {
-      "title": "违停 #2",
-      "text": "2 号宿舍楼下消防通道口，车牌 OCR 待复核"
+      "title": "违停车辆B",
+      "text": "检测到疑似违停车辆，建议现场核查。"
     },
     {
-      "title": "违停 #3",
-      "text": "食堂西侧人行道，建议安保现场确认"
+      "title": "违停车辆C",
+      "text": "检测到疑似违停车辆，建议现场核查。"
     }
   ],
+  "routePoints": [
+    [
+      109.18709457363974,
+      34.36348903227024
+    ],
+    [
+      109.18749395976174,
+      34.36378845276102
+    ],
+    [
+      109.1878933473657,
+      34.36408787467055
+    ],
+    [
+      109.1882927365098,
+      34.36438729804728
+    ],
+    [
+      109.18869211857327,
+      34.36458667075392
+    ],
+    [
+      109.18909151097225,
+      34.36488609717211
+    ]
+  ],
+  "routeMapUrl": "/report/patrol-images/ev-parking-SAMPLE-EV-PARKING-route.jpg",
   "filename": "sample-ev-parking.html",
   "jsonFilename": "sample-ev-parking.json",
   "url": "/report/sample-ev-parking.html"

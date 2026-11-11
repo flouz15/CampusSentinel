@@ -5,12 +5,19 @@ __pycache__/
 
 # Local configuration and secrets
 backend/.env
+backend/.env.*
+!backend/.env.example
 config/patrol_ssh.json
+*.bak
 
 # Runtime data
 backend/media/
 backend/staticfiles/
 *.log
+log/
+report/patrol-images/
+report/*-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*.html
+report/*-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-*.json
 
 # OS and editor files
 .DS_Store
