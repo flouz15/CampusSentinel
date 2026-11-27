@@ -9,7 +9,16 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from ..assistant_skill import (
+    REPOSITORY_TOOLS,
+    build_repository_context,
+    load_assistant_skill,
+    repository_fallback_answer,
+    serialize_repository_tool,
+)
 from ..models import AssistantSessionMessage, DetectionRecord, Report, SecurityTicket, UserProfile
+from ..patrol_reports import list_reports, report_root
+from ..patrol_task_control import list_task_scenes
 from .common import (
     ASSISTANT_MEMORY_LIMIT,
     ASSISTANT_OLLAMA_BASE,
@@ -27,8 +36,26 @@ from .common import (
 )
 from .patrol_assistant import handle_assistant_task_command
 
+_ASSISTANT_UNHELPFUL_RE = re.compile(
+    r"(信息不足|数据不足|不足以确认|无法确认|无法确定|不能确认|"
+    r"无法判断|不能判断|无法获知|暂无数据|没有相关数据|"
+    r"没有足够.{0,6}(信息|数据)|不清楚|不知道|无法回答|无法给出|无法提供)"
+)
+
+
 def _assistant_tokenize(text):
-    return [t.lower() for t in re.findall(r"[\w\u4e00-\u9fff]+", str(text or "")) if t]
+    raw_tokens = re.findall(r"[\w\u4e00-\u9fff]+", str(text or "").lower())
+    tokens = []
+    for token in raw_tokens:
+        if not token:
+            continue
+        if re.fullmatch(r"[\u4e00-\u9fff]+", token):
+            tokens.append(token)
+            if len(token) > 2:
+                tokens.extend(token[index:index + 2] for index in range(len(token) - 1))
+        else:
+            tokens.append(token)
+    return list(dict.fromkeys(tokens))
 
 
 def _assistant_score(question_tokens, content):
@@ -90,6 +117,36 @@ def _assistant_build_documents():
             ]),
             "time": rec.created_at.isoformat() if rec.created_at else "",
         })
+
+    for scene in list_task_scenes():
+        docs.append({
+            "id": scene["key"],
+            "type": "patrol_task",
+            "title": scene["title"],
+            "content": (
+                f"当前系统支持并可通过智能巡检助手直接启动{scene['title']}。"
+                f"场景标识：{scene['key']}；页面：{scene['page']}。"
+            ),
+            "time": "",
+            "url": f"/frontend/index.html#{scene['page']}",
+        })
+
+    for report in list_reports(limit=200):
+        docs.append({
+            "id": str(report.get("filename") or ""),
+            "type": "patrol_report",
+            "title": report.get("title") or report.get("filename") or "巡检报告",
+            "content": " | ".join([
+                str(report.get("filename") or ""),
+                str(report.get("sceneTitle") or report.get("scene") or ""),
+                str(report.get("runId") or ""),
+                str(report.get("status") or ""),
+                str(report.get("generatedAt") or report.get("updatedAt") or ""),
+            ]),
+            "time": str(report.get("generatedAt") or report.get("updatedAt") or ""),
+            "url": str(report.get("url") or ""),
+        })
+
     return docs
 
 
@@ -121,15 +178,23 @@ def _assistant_build_history_text(history):
 
 
 def _assistant_build_messages(question, contexts, history=None, admin_mode=False):
+    skill = load_assistant_skill()
     prompt_context = "\n".join([
         f"[{idx + 1}] {ctx['type']} | {ctx['title']} | {ctx['time']}\n{ctx['content']}"
         for idx, ctx in enumerate(contexts)
-    ]) or "暂无命中上下文，请仅给出谨慎建议并提示用户补充信息。"
+    ]) or "系统没有命中具体记录，请结合校园巡检通用流程给出最可行的操作建议。"
 
     role_prompt = (
         "你是平安校园智能巡检助手，服务校园安保与巡检值班人员。"
         "请基于系统上下文回答，语言为简体中文，回答简洁可执行；"
-        "若信息不足必须明确说明根据当前系统数据不足以确认。"
+        "无论系统上下文是否完整，都必须直接给出判断、常见原因和下一步操作，不得拒绝回答。"
+    )
+    task_titles = "、".join(scene["title"] for scene in list_task_scenes())
+    role_prompt += (
+        f"当前系统固定支持 {len(list_task_scenes())} 个巡检项目：{task_titles}。"
+        f"巡检报告保存在 {report_root()} 的 report 目录，查询报告时应优先依据系统上下文中的 patrol_report 记录。"
+        "\n\n以下是当前启用的仓库 Skill。回答前按需调用只读仓库工具，并在答复中引用相关文件路径和行号。\n\n"
+        f"{skill['body']}"
     )
     if admin_mode:
         role_prompt += "当前为管理员分析模式，请突出风险优先级、处置时效与责任建议。"
@@ -151,39 +216,8 @@ def _assistant_build_messages(question, contexts, history=None, admin_mode=False
     return messages
 
 
-def _assistant_call_deepseek(question, contexts, history=None, admin_mode=False):
-    if not DEEPSEEK_API_KEY:
-        raise RuntimeError("DEEPSEEK_API_KEY_MISSING")
-
-    payload = {
-        "model": DEEPSEEK_MODEL,
-        "messages": _assistant_build_messages(
-            question,
-            contexts,
-            history=history,
-            admin_mode=admin_mode,
-        ),
-        "temperature": 0.2,
-        "top_p": 0.85,
-        # 关闭思考/推理模式，直接返回最终回答
-        "thinking": {"type": "disabled"},
-    }
-    response = requests.post(
-        f"{DEEPSEEK_COMPAT_BASE_URL}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=DEEPSEEK_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    data = response.json()
-    choices = data.get("choices") or []
-    if not choices:
-        return ""
-    message = choices[0].get("message") or {}
-    content = message.get("content")
+def _assistant_message_text(message):
+    content = (message or {}).get("content")
     if isinstance(content, list):
         parts = []
         for item in content:
@@ -196,11 +230,163 @@ def _assistant_call_deepseek(question, contexts, history=None, admin_mode=False)
         return "\n".join(parts).strip()
     return str(content or "").strip()
 
+
+def _assistant_call_deepseek(
+    question,
+    contexts,
+    history=None,
+    admin_mode=False,
+    *,
+    return_trace=False,
+):
+    if not DEEPSEEK_API_KEY:
+        raise RuntimeError("DEEPSEEK_API_KEY_MISSING")
+
+    messages = _assistant_build_messages(
+        question,
+        contexts,
+        history=history,
+        admin_mode=admin_mode,
+    )
+    trace = []
+    answer = ""
+
+    for round_index in range(6):
+        force_final = round_index == 5
+        if force_final:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "仓库检索阶段结束。不要继续调用工具，立即基于已经读取到的文件、"
+                    "运行时上下文和必要的明确推断，直接给出最终答复并引用相关路径。"
+                ),
+            })
+        payload = {
+            "model": DEEPSEEK_MODEL,
+            "messages": messages,
+            "temperature": 0.2,
+            "top_p": 0.85,
+            # 关闭思考/推理模式，直接返回最终回答
+            "thinking": {"type": "disabled"},
+        }
+        if not force_final:
+            payload["tools"] = REPOSITORY_TOOLS
+            payload["tool_choice"] = "auto"
+        response = requests.post(
+            f"{DEEPSEEK_COMPAT_BASE_URL}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=DEEPSEEK_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        data = response.json()
+        choices = data.get("choices") or []
+        if not choices:
+            break
+
+        message = choices[0].get("message") or {}
+        answer = _assistant_message_text(message)
+        tool_calls = message.get("tool_calls") or []
+        if not tool_calls:
+            break
+        if force_final:
+            break
+
+        messages.append({
+            "role": "assistant",
+            "content": message.get("content") or "",
+            "tool_calls": tool_calls,
+        })
+        for tool_call in tool_calls:
+            function = tool_call.get("function") or {}
+            name = str(function.get("name") or "")
+            raw_arguments = function.get("arguments") or "{}"
+            try:
+                arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+            except (TypeError, ValueError):
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+
+            tool_content = serialize_repository_tool(name, arguments)[:20_000]
+            try:
+                tool_result = json.loads(tool_content)
+            except ValueError:
+                tool_result = {"success": False, "error": "INVALID_TOOL_RESULT"}
+            trace.append({
+                "name": name,
+                "arguments": arguments,
+                "result": tool_result,
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": str(tool_call.get("id") or ""),
+                "content": tool_content,
+            })
+
+    if return_trace:
+        return {"answer": answer, "toolTrace": trace}
+    return answer
+
+
+def _assistant_trace_sources(trace):
+    sources = []
+    seen = set()
+    for item in trace or []:
+        name = item.get("name")
+        result = item.get("result") or {}
+        if name == "repo_search" and result.get("success"):
+            for hit in result.get("results") or []:
+                key = f"{hit.get('path')}:{hit.get('line')}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                sources.append({
+                    "id": key,
+                    "type": "repo_file",
+                    "title": key,
+                    "time": "",
+                    "url": "",
+                    "snippet": str(hit.get("snippet") or ""),
+                })
+        elif name == "repo_read" and result.get("success"):
+            path = str(result.get("path") or "")
+            key = f"{path}:{result.get('startLine')}-{result.get('endLine')}"
+            if path and key not in seen:
+                seen.add(key)
+                sources.append({
+                    "id": key,
+                    "type": "repo_file",
+                    "title": key,
+                    "time": "",
+                    "url": "",
+                    "snippet": str(result.get("content") or "")[:500],
+                })
+        elif name == "list_reports" and result.get("success"):
+            for report in result.get("reports") or []:
+                key = str(report.get("filename") or "")
+                if key and key not in seen:
+                    seen.add(key)
+                    sources.append({
+                        "id": key,
+                        "type": "patrol_report",
+                        "title": report.get("title") or key,
+                        "time": str(report.get("generatedAt") or report.get("updatedAt") or ""),
+                        "url": str(report.get("url") or ""),
+                        "snippet": "",
+                    })
+    return sources
+
+
 def _assistant_call_local_llm(question, contexts, history=None, admin_mode=False):
+    skill = load_assistant_skill()
     prompt_context = "\n".join([
         f"[{idx + 1}] {ctx['type']} | {ctx['title']} | {ctx['time']}\n{ctx['content']}"
         for idx, ctx in enumerate(contexts)
-    ]) or "暂无命中上下文，请仅给出谨慎建议并提示用户补充信息。"
+    ]) or "系统没有命中具体记录，请结合校园巡检通用流程给出最可行的操作建议。"
 
     role_prompt = (
         "你是平安校园系统管理员分析助手。请突出风险优先级、处置时效、责任建议，并给出可执行动作。"
@@ -210,8 +396,9 @@ def _assistant_call_local_llm(question, contexts, history=None, admin_mode=False
 
     prompt = (
         f"{role_prompt}"
+        f"请遵循以下仓库巡检 Skill：\n{skill['body']}\n\n"
         "请基于上下文回答，语言为简体中文，"
-        "回答要点不超过6条；若信息不足必须明确说明“根据当前系统数据不足以确认”。\n\n"
+        "回答要点不超过6条；直接给出最可行的判断、排查顺序和操作建议，不要拒绝回答。\n\n"
         f"历史对话：\n{_assistant_build_history_text(history)}\n\n"
         f"用户问题：{question}\n\n"
         f"上下文：\n{prompt_context}\n"
@@ -237,11 +424,11 @@ def _assistant_call_local_llm(question, contexts, history=None, admin_mode=False
 
 
 def _assistant_rule_answer(question, contexts, admin_mode=False):
+    repo_contexts = [item for item in contexts or [] if item.get("type") == "repo_file"]
+    if repo_contexts:
+        return repository_fallback_answer(question, repo_contexts)
     if not contexts:
-        return (
-            "根据当前系统数据不足以确认。建议先检查“告警中心/工单处置/检测记录”是否有相关记录，"
-            "再重新提问。"
-        )
+        return repository_fallback_answer(question)
     lines = [f"已为你检索到 {len(contexts)} 条相关记录："]
     for ctx in contexts[:3]:
         lines.append(f"- [{ctx['type']}] {ctx['title']}（{ctx['time'][:19].replace('T', ' ')}）")
@@ -418,6 +605,8 @@ def _assistant_call_lightrag(question, *, mode, top_k, history=None, admin_mode=
 def _assistant_source_link(item):
     item_type = item.get("type")
     raw_id = item.get("id")
+    if item.get("url"):
+        return str(item["url"])
     if item_type == "report":
         return f"/frontend/index.html#alert={raw_id}"
     if item_type == "ticket":
@@ -429,6 +618,7 @@ def _assistant_source_link(item):
 
 @require_http_methods(["GET"])
 def assistant_health(request):
+    skill = load_assistant_skill()
     rag_ok = False
     rag_error = ""
     rag_status_code = None
@@ -473,6 +663,11 @@ def assistant_health(request):
             "available": ollama_ok,
             "error": ollama_error or None,
         },
+        "skill": {
+            "name": skill.get("name"),
+            "path": skill.get("path"),
+            "tools": [tool["function"]["name"] for tool in REPOSITORY_TOOLS],
+        },
     })
 
 
@@ -504,7 +699,9 @@ def assistant_ask(request):
         AssistantSessionMessage.objects.filter(session_id=session_id, user=session_user).delete()
     history = _assistant_load_history(session_id, user=session_user)
 
-    contexts = _assistant_retrieve(question, top_k=top_k)
+    repository_contexts = build_repository_context(question, limit=max(4, top_k))
+    contexts = [*repository_contexts, *_assistant_retrieve(question, top_k=top_k)]
+    skill_info = load_assistant_skill()
     answer_mode = "rag_rule"
     provider = "local_fallback"
     llm_error = None
@@ -512,6 +709,7 @@ def assistant_ask(request):
     deepseek_error = None
     answer = ""
     sources = []
+    tool_trace = []
     effective_query_mode = _assistant_normalize_query_mode(
         query_mode or mode,
         admin_mode=admin_mode,
@@ -543,6 +741,8 @@ def assistant_ask(request):
                 "taskAction": task_command.get("action"),
                 "task": task_command.get("task"),
                 "report": task_command.get("report"),
+                "reports": task_command.get("reports") or [],
+                "reportRoot": task_command.get("reportRoot") or "",
                 "ragError": None,
                 "llmError": None,
                 "deepseekError": None,
@@ -552,17 +752,26 @@ def assistant_ask(request):
             })
 
     try:
-        answer = _assistant_call_deepseek(
+        deepseek_result = _assistant_call_deepseek(
             question=question,
             contexts=contexts,
             history=history,
             admin_mode=admin_mode,
+            return_trace=True,
         )
+        if isinstance(deepseek_result, dict):
+            answer = str(deepseek_result.get("answer") or "").strip()
+            tool_trace = deepseek_result.get("toolTrace") or []
+        else:
+            answer = str(deepseek_result or "").strip()
         if answer:
-            answer_mode = "deepseek_chat"
+            answer_mode = "deepseek_skill_tools" if tool_trace else "deepseek_chat"
             provider = "deepseek"
     except Exception as exc:
         deepseek_error = str(exc)
+
+    if tool_trace and not sources:
+        sources = _assistant_trace_sources(tool_trace)
 
     if not answer:
         try:
@@ -596,7 +805,7 @@ def assistant_ask(request):
         except Exception as exc:
             llm_error = str(exc)
 
-    if not answer:
+    if not answer or _ASSISTANT_UNHELPFUL_RE.search(answer):
         answer = _assistant_rule_answer(question, contexts, admin_mode=admin_mode)
         provider = "rule_retrieval"
         answer_mode = "rag_rule"
@@ -638,6 +847,11 @@ def assistant_ask(request):
         "llmError": llm_error,
         "deepseekError": deepseek_error,
         "model": DEEPSEEK_MODEL if provider == "deepseek" else None,
+        "skill": {
+            "name": skill_info.get("name"),
+            "path": skill_info.get("path"),
+        },
+        "toolTrace": tool_trace,
         "userRole": profile.role if profile else None,
         "authed": bool(user),
     })

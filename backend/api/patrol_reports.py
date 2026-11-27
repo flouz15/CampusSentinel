@@ -67,7 +67,7 @@ def _gauge_summary(records: list[dict[str, Any]]) -> str:
                 "model": DEEPSEEK_MODEL,
                 "temperature": 0.2,
                 "messages": [
-                    {"role": "system", "content": "你是仪表巡检报告撰写助手。只根据提供的真实读数和状态，用简体中文写一段简洁总结；不要编造阈值、单位、设备信息或结论。若数据不足，明确指出需要人工复核。"},
+                    {"role": "system", "content": "你是仪表巡检报告撰写助手。只根据提供的真实读数和状态，用简体中文写一段简洁总结；不要编造阈值、单位、设备信息或结论。读数或状态缺失时，直接给出人工复核建议。"},
                     {"role": "user", "content": "请总结本轮仪表巡检结果：\n" + "\n".join(lines)},
                 ],
             },

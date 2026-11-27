@@ -13,8 +13,10 @@ from ..patrol_reports import (
     report_root,
 )
 from ..patrol_task_control import (
+    TASK_SCENES,
     detect_assistant_intent,
     get_task_state,
+    list_task_scenes,
     mark_task_finished,
     start_task,
     update_task_status,
@@ -173,12 +175,77 @@ def format_task_status_answer(task: dict | None = None) -> str:
     return "；".join(parts) + "。"
 
 
+def format_task_catalog_answer() -> str:
+    scenes = list_task_scenes()
+    lines = [f"当前支持 {len(scenes)} 个巡检项目："]
+    for index, scene in enumerate(scenes, 1):
+        lines.append(f"{index}. {scene['title']}")
+    lines.append("直接告诉我要执行的巡检类型即可启动任务，例如“开始道路缺陷巡检”。")
+    return "\n".join(lines)
+
+
+def format_report_list_answer(scene_key: str = "") -> tuple[str, list[dict]]:
+    reports = list_reports(limit=200)
+    requested_scene = TASK_SCENES.get(scene_key) if scene_key else None
+    if requested_scene:
+        reports = [
+            item
+            for item in reports
+            if item.get("scene") == requested_scene["key"]
+            or requested_scene["key"] in str(item.get("filename") or "")
+        ]
+
+    root = report_root()
+    scene_label = requested_scene["title"] if requested_scene else "巡检"
+    if not reports:
+        return (
+            f"在 report 目录（{root}）中暂未查询到{scene_label}报告。"
+            "完成巡检任务后可以让我生成报告。",
+            [],
+        )
+
+    lines = [f"在 report 目录（{root}）中查询到 {len(reports)} 份现有{scene_label}报告："]
+    for index, item in enumerate(reports[:20], 1):
+        scene_title = (
+            item.get("sceneTitle")
+            or (TASK_SCENES.get(item.get("scene") or "") or {}).get("title")
+            or "巡检"
+        )
+        generated_at = item.get("generatedAt") or item.get("updatedAt") or "--"
+        lines.append(
+            f"{index}. {scene_title} | {generated_at} | {item.get('filename') or '--'} | "
+            f"{item.get('url') or '--'}"
+        )
+    if len(reports) > 20:
+        lines.append(f"其余 {len(reports) - 20} 份报告可在首页「巡检报告」入口查看。")
+    return "\n".join(lines), reports
+
+
 def handle_assistant_task_command(question: str) -> dict | None:
     intent = detect_assistant_intent(question)
     if not intent:
         return None
 
     action = intent.get("action")
+    if action == "list_tasks":
+        return {
+            "handled": True,
+            "answer": format_task_catalog_answer(),
+            "action": action,
+            "task": get_task_state(),
+        }
+
+    if action == "list_reports":
+        answer, reports = format_report_list_answer(intent.get("scene") or "")
+        return {
+            "handled": True,
+            "answer": answer,
+            "action": action,
+            "task": get_task_state(),
+            "reports": reports,
+            "reportRoot": str(report_root()),
+        }
+
     if action == "clarify_start":
         return {
             "handled": True,

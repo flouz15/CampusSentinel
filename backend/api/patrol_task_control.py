@@ -338,15 +338,33 @@ _START_RE = re.compile(
 )
 _STATUS_RE = re.compile(r"(状态|进度|进行到哪|有没有在巡检|巡检情况|任务情况)", re.I)
 _REPORT_RE = re.compile(r"(生成|出具|导出).{0,8}(巡检)?报告|(巡检)?报告.{0,6}(生成|出具|导出)", re.I)
-
-
+_TASK_CATALOG_RE = re.compile(
+    r"(有哪些|有什么|什么|哪些|支持|可做|能做|可以进行|能进行|可以做|能执行)"
+    r".{0,16}(巡检|任务|项目)"
+    r"|(巡检|任务|项目).{0,10}(有哪些|有什么|哪些)",
+    re.I,
+)
+_REPORT_LIST_RE = re.compile(
+    r"(查询|查看|看看|列出|显示|打开|有哪些|有什么|现有|已有|历史)"
+    r".{0,16}(巡检)?报告"
+    r"|(巡检)?报告.{0,10}(查询|查看|列表|有哪些|有什么)",
+    re.I,
+)
+_HOWTO_RE = re.compile(
+    r"^(如何|怎么|怎样|为什么|为啥|能否|可否|是否可以|能不能)"
+    r"|(怎么办|怎么做|如何处理|如何解决|怎么解决|如何排查|怎么排查|需要注意|注意事项)"
+    r"|^(可以|能).{0,30}(吗|么)[？?]?$",
+    re.I,
+)
 def detect_assistant_intent(question: str) -> dict[str, Any] | None:
     text = str(question or "").strip()
     if not text:
         return None
 
+    is_howto = bool(_HOWTO_RE.search(text))
+    is_question = is_howto or bool(re.search(r"(吗|么|呢)[？?]?$", text))
     scene = resolve_task_scene(text)
-    if _START_RE.search(text) or re.search(r"^(启动|开始).*(巡检)?$", text):
+    if not is_question and (_START_RE.search(text) or re.search(r"^(启动|开始).*(巡检)?$", text)):
         if not scene:
             # bare “开始巡检” without scene
             if re.search(r"巡检", text) and not re.search(r"电动车|违停|道路|路面|仪表|gauge|road|ev", text, re.I):
@@ -357,17 +375,30 @@ def detect_assistant_intent(question: str) -> dict[str, Any] | None:
             return None
         return {"action": "start_task", "scene": scene["key"], "sceneTitle": scene["title"]}
 
-    if _REPORT_RE.search(text):
+    if not is_question and _REPORT_RE.search(text):
         return {
             "action": "generate_report",
             "scene": scene["key"] if scene else "",
             "sceneTitle": scene["title"] if scene else "",
         }
 
-    if _STATUS_RE.search(text) or re.search(r"(查(一下|询)?|检测).{0,8}(状态|进度)", text):
+    if not is_howto and (_REPORT_LIST_RE.search(text) or re.fullmatch(r"(巡检)?报告", text)):
+        return {
+            "action": "list_reports",
+            "scene": scene["key"] if scene else "",
+            "sceneTitle": scene["title"] if scene else "",
+        }
+
+    if not is_question and (
+        _STATUS_RE.search(text)
+        or re.search(r"(查(一下|询)?|检测).{0,8}(状态|进度)", text)
+    ):
         return {
             "action": "check_status",
             "scene": scene["key"] if scene else "",
             "sceneTitle": scene["title"] if scene else "",
         }
+
+    if not is_howto and _TASK_CATALOG_RE.search(text):
+        return {"action": "list_tasks"}
     return None

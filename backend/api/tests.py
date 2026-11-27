@@ -1,5 +1,6 @@
+import json
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 from django.contrib.auth.models import User
@@ -9,6 +10,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from . import views
+from .assistant_skill import (
+    _redact_sensitive_text,
+    execute_repository_tool,
+    load_assistant_skill,
+)
 from .models import ApiToken, DetectionRecord, Report, SecurityTicket, UserProfile
 from .patrol_reports import (
     _finding_summary,
@@ -17,6 +23,7 @@ from .patrol_reports import (
     write_report_files,
 )
 from .patrol_task_control import normalize_progress_label, start_task
+from .views.assistant import _assistant_call_deepseek
 from .views.patrol_assistant import handle_assistant_task_command
 
 
@@ -158,6 +165,200 @@ class PatrolAssistantTaskStartTests(TestCase):
         mocked_ssh.assert_called_once_with(Path("config/patrol_ssh.json"))
         self.assertTrue(result["success"])
         self.assertEqual(result["task"]["scene"], "ev-parking")
+
+
+class PatrolAssistantCapabilityTests(TestCase):
+    @patch("api.views.assistant._assistant_call_deepseek")
+    def test_task_catalog_is_answered_without_calling_deepseek(self, mocked_deepseek):
+        resp = self.client.post(
+            reverse("assistant_ask"),
+            {"question": "可以进行什么巡检任务"},
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["taskAction"], "list_tasks")
+        self.assertIn("当前支持 3 个巡检项目", payload["answer"])
+        self.assertIn("电动车违停巡检", payload["answer"])
+        self.assertIn("道路缺陷巡检", payload["answer"])
+        self.assertIn("仪表巡检", payload["answer"])
+        mocked_deepseek.assert_not_called()
+
+    @patch("api.views.assistant._assistant_call_deepseek")
+    def test_report_query_lists_files_under_report_directory(self, mocked_deepseek):
+        with tempfile.TemporaryDirectory() as temp_dir, self.settings(PATROL_REPORT_ROOT=temp_dir):
+            report_path = Path(temp_dir) / "road-defect-20261127-120000.html"
+            report_path.write_text("<html></html>", encoding="utf-8")
+
+            resp = self.client.post(
+                reverse("assistant_ask"),
+                {"question": "查询现有的巡检报告"},
+            )
+
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()
+            self.assertTrue(payload["success"])
+            self.assertEqual(payload["taskAction"], "list_reports")
+            self.assertEqual(payload["reportRoot"], str(Path(temp_dir).resolve()))
+            self.assertEqual(len(payload["reports"]), 1)
+            self.assertIn(report_path.name, payload["answer"])
+            self.assertIn("查询到 1 份现有巡检报告", payload["answer"])
+            mocked_deepseek.assert_not_called()
+
+    @patch("api.views.patrol_assistant.start_task")
+    @patch("api.views.assistant._assistant_call_deepseek")
+    def test_howto_question_uses_skill_without_starting_a_task(self, mocked_deepseek, mocked_start):
+        mocked_deepseek.return_value = {
+            "answer": "根据巡检 Skill 和仓库实现，请在页面选择场景后启动。",
+            "toolTrace": [],
+        }
+        resp = self.client.post(
+            reverse("assistant_ask"),
+            {"question": "可以开始道路缺陷巡检吗"},
+        )
+
+        payload = resp.json()
+        self.assertTrue(payload["success"])
+        self.assertIn("巡检 Skill", payload["answer"])
+        mocked_start.assert_not_called()
+        mocked_deepseek.assert_called_once()
+
+    @patch("api.views.assistant._assistant_call_local_llm", side_effect=RuntimeError("offline"))
+    @patch("api.views.assistant._assistant_call_lightrag", side_effect=RuntimeError("offline"))
+    @patch("api.views.assistant._assistant_call_deepseek", return_value="根据当前系统数据不足以确认。")
+    def test_refusal_text_is_replaced_with_best_effort_answer(
+        self,
+        _mocked_deepseek,
+        _mocked_lightrag,
+        _mocked_local,
+    ):
+        resp = self.client.post(
+            reverse("assistant_ask"),
+            {"question": "设备出现未知代码 E42，我该怎么处理？"},
+        )
+
+        payload = resp.json()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(payload["answer"].strip())
+        self.assertNotIn("信息不足", payload["answer"])
+        self.assertNotIn("数据不足", payload["answer"])
+        self.assertNotIn("无法确认", payload["answer"])
+
+    def test_repository_skill_is_loaded(self):
+        skill = load_assistant_skill()
+
+        self.assertEqual(skill["name"], "patrol-assistant")
+        self.assertEqual(skill["path"], "skills/patrol-assistant/SKILL.md")
+        self.assertIn("repo_search", skill["body"])
+        self.assertIn("repo_read", skill["body"])
+        self.assertIn("list_reports", skill["body"])
+
+    def test_repository_search_finds_task_start_implementation(self):
+        search = execute_repository_tool(
+            "repo_search",
+            {"query": "任务启动失败 SSH 连接", "path": "backend/api", "max_results": 12},
+        )
+
+        self.assertTrue(search["success"])
+        paths = {item["path"] for item in search["results"]}
+        self.assertTrue(
+            "backend/api/patrol_ssh.py" in paths
+            or "backend/api/patrol_task_control.py" in paths
+        )
+
+        read = execute_repository_tool(
+            "repo_read",
+            {"path": "backend/api/patrol_ssh.py", "start_line": 1, "end_line": 40},
+        )
+        self.assertTrue(read["success"])
+        self.assertEqual(read["path"], "backend/api/patrol_ssh.py")
+        self.assertTrue(read["content"].strip())
+
+    def test_repository_tools_reject_secret_files(self):
+        for path in ("backend/.env", "config/patrol_ssh.json"):
+            with self.subTest(path=path):
+                result = execute_repository_tool(
+                    "repo_read",
+                    {"path": path, "start_line": 1, "end_line": 20},
+                )
+                self.assertFalse(result["success"])
+                self.assertIn(result["error"], {"PATH_EXCLUDED", "FILE_NOT_FOUND"})
+
+    def test_repository_tool_output_redacts_secrets(self):
+        text = (
+            "DEEPSEEK_API_KEY=sk-example-secret\n"
+            "password: hunter2\n"
+            "Authorization: Bearer abc123\n"
+            "rtsp://user:pass@example.test/live"
+        )
+
+        redacted = _redact_sensitive_text(text)
+
+        self.assertNotIn("sk-example-secret", redacted)
+        self.assertNotIn("hunter2", redacted)
+        self.assertNotIn("Bearer abc123", redacted)
+        self.assertNotIn("user:pass@", redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+    def test_repository_report_tool_reads_report_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir, self.settings(PATROL_REPORT_ROOT=temp_dir):
+            report_path = Path(temp_dir) / "gauge-20261127-130000.html"
+            report_path.write_text("<html></html>", encoding="utf-8")
+
+            result = execute_repository_tool("list_reports", {"scene": "gauge", "limit": 10})
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["count"], 1)
+            self.assertEqual(result["reports"][0]["filename"], report_path.name)
+
+    @patch("api.views.assistant.requests.post")
+    def test_deepseek_can_call_repository_tools(self, mocked_post):
+        first_response = Mock()
+        first_response.raise_for_status.return_value = None
+        first_response.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call-search-1",
+                        "type": "function",
+                        "function": {
+                            "name": "repo_search",
+                            "arguments": json.dumps({
+                                "query": "run_remote_start_script SSH",
+                                "path": "backend/api",
+                                "max_results": 5,
+                            }, ensure_ascii=False),
+                        },
+                    }],
+                },
+            }],
+        }
+        second_response = Mock()
+        second_response.raise_for_status.return_value = None
+        second_response.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": "请检查 backend/api/patrol_ssh.py 中的 SSH 启动链路。",
+                },
+            }],
+        }
+        mocked_post.side_effect = [first_response, second_response]
+
+        result = _assistant_call_deepseek(
+            "任务启动失败怎么办",
+            contexts=[],
+            return_trace=True,
+        )
+
+        self.assertIn("patrol_ssh.py", result["answer"])
+        self.assertEqual(result["toolTrace"][0]["name"], "repo_search")
+        self.assertTrue(result["toolTrace"][0]["result"]["success"])
+        self.assertEqual(mocked_post.call_count, 2)
+        second_messages = mocked_post.call_args_list[1].kwargs["json"]["messages"]
+        self.assertEqual(second_messages[-1]["role"], "tool")
+        self.assertIn("patrol_ssh.py", second_messages[-1]["content"])
 
 
 class PermissionMiddlewareTests(TestCase):

@@ -59,6 +59,19 @@ if _patrol_ssh_env:
 else:
     PATROL_SSH_CONFIG_PATH = _patrol_ssh_default
 
+# Repository-backed assistant skill (read-only instructions plus repository tools).
+_assistant_skill_default = (BASE_DIR.parent / "skills" / "patrol-assistant" / "SKILL.md").resolve()
+_assistant_skill_env = os.environ.get("ASSISTANT_SKILL_PATH", "").strip()
+if _assistant_skill_env:
+    _assistant_skill_path = Path(_assistant_skill_env).expanduser()
+    ASSISTANT_SKILL_PATH = (
+        _assistant_skill_path.resolve()
+        if _assistant_skill_path.is_absolute()
+        else (BASE_DIR.parent / _assistant_skill_path).resolve()
+    )
+else:
+    ASSISTANT_SKILL_PATH = _assistant_skill_default
+
 
 # Application definition
 
